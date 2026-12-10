@@ -724,7 +724,9 @@ export function projectPage(p, all, site, stats, now = Date.now(), vet = null) {
   const visual = shot ? `<div class="stage reveal"><figure class="frame"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="url">${ic(I.lock)}${esc(host(p.url))}</span><span></span></div>${shot}</figure></div>` : "";
   const logo = (o, cls, size) => o.logo ? `<img class="${cls} ${logoClass(o)}" src="${esc(o.logo)}" alt="" width="${size}" height="${size}" loading="lazy">` : `<span class="${cls} ini" style="--c:${esc(o.color || "#6d5bd0")}">${initials(o.name)}</span>`;
   const repoUrl = p.repo && /^https:\/\/github\.com\/[^/]+\/[^/]+/.test(p.repo) ? p.repo.replace(/\/$/, "") : null;
-  const st = stats && stats.stars != null ? stats : null;
+  // GitHub activity and the code check belong to a public repository: a project whose repository
+  // was removed (it went private) keeps neither, even while old rows are still stored.
+  const st = repoUrl && stats && stats.stars != null ? stats : null;
   const act = st ? JSON.parse(st.activity || "{}") : {};
   // GitHub's own colours: open green, merged or completed purple, closed red
   const mark = (x, kind) => kind === "pr" ? ic(x.state === "merged" ? I.merged : I.pr, `st ${esc(x.state)}`)
@@ -771,7 +773,7 @@ export function projectPage(p, all, site, stats, now = Date.now(), vet = null) {
         <ul class="lleg">${parts.map(x => `<li><i style="background:${x.color}"></i><b>${esc(x.name)}</b><span>${x.pct < 0.1 ? "<0.1" : x.pct.toFixed(1)}%</span></li>`).join("")}</ul></div>` : ""}
       ${crew.length ? `<div class="reveal" style="--d:1"><h3>${t("Contributors", "Người đóng góp")}</h3><div class="avs">${crew.map(c => `<a href="https://github.com/${esc(c.login)}" target="_blank" rel="noopener" title="@${esc(c.login)} · ${+c.n || 0} commits"><img src="${esc(c.avatar)}&s=72" alt="@${esc(c.login)}" width="36" height="36" loading="lazy"></a>`).join("")}${repoUrl ? `<a class="more" href="${esc(repoUrl)}/graphs/contributors" target="_blank" rel="noopener">${t("All contributors", "Tất cả")} →</a>` : ""}</div></div>` : ""}
     </div>` : "";
-  const V = vet && VERDICT[vet.verdict] ? vet : null;
+  const V = repoUrl && vet && VERDICT[vet.verdict] ? vet : null;
   const check = V ? checkSection(V, { repoUrl, now, badgeSrc: `/badge/${p.slug}.svg`, badgeMd: `[![OpenYard code check](${ORIGIN}/badge/${p.slug}.svg)](${url}#check)` }) : "";
   const activity = st ? `<section class="act">
     <div class="hd2 reveal"><div><h2>${t("Activity", "Hoạt động")}</h2>
