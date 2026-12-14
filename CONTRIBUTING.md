@@ -15,6 +15,12 @@ npx wrangler@4 d1 execute openyard --remote --command "UPDATE projects SET hidde
 npx wrangler@4 d1 execute openyard --remote --command "UPDATE projects SET team = 1, featured = 1 WHERE slug = 'some-slug'"
 ```
 
+A project listed twice: hide the extra listing as a duplicate of the one to keep, and its page redirects there (301). The submit form already refuses a website or repository that is listed, so this is for older listings.
+
+```sh
+npx wrangler@4 d1 execute openyard --remote --command "UPDATE projects SET hidden = 1, moved_to = 'kept-slug' WHERE slug = 'extra-slug'"
+```
+
 Each pull request gets a preview URL from Cloudflare Worker Previews. Previews use the `openyard-preview` database, so after adding a migration, apply it there too:
 
 ```sh
@@ -25,7 +31,7 @@ npx wrangler@4 d1 execute openyard-preview --remote --file migrations/000X_name.
 
 ## Work on the site
 
-`src/worker.js` serves the API and renders the pages: the home page (`src/home.js`), project pages (`src/pages.js`), lists and about pages (`src/hub.js`) and Discuss (`src/discuss.js`), plus the sitemap and the GitHub stats cron. The submit form (`public/submit.html`) is plain HTML, CSS and JavaScript. Run `npm run dev`, check light and dark mode, English and Vietnamese, and a narrow window before opening a pull request.
+`src/worker.js` serves the API and renders the pages: the home page (`src/home.js`), project pages (`src/pages.js`), lists and about pages (`src/hub.js`) and Discuss (`src/discuss.js`), plus the sitemap and the GitHub stats cron. The submit form (`public/submit.html`) is plain HTML, CSS and JavaScript. Run `npm run dev`, and `npm test` (Node 22.5 or newer, no install: the worker against SQLite with every migration applied); check light and dark mode, English and Vietnamese, and a narrow window before opening a pull request.
 
 ## Pull requests made with AI
 

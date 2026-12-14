@@ -3,6 +3,7 @@
 //   GET  /api/github?repo=     what the submit form fills in from a GitHub link
 //   GET  /api/site?url=        what it fills in from the project's own site: name, description, logo, banner (scrape.js)
 //   POST /api/submit           add a project (signed in with GitHub or email; a per-account and per-IP limit)
+//                              one listing per project: a website or repository already listed is refused (dedupe.js)
 //   GET/POST /api/edit/<slug>  change or remove a project with the edit token from submitting
 //   GET  /projects, /apps, /open-source, /for-people, /wild-ideas, /dev-tools, /tags/<tag>, /about, /community   (hub.js)
 //   GET  /p/<slug>             project page      GET /go/<slug>  counted redirect to the project
@@ -26,7 +27,7 @@
 //   GET  /api/check/queue, POST /api/check/result   the same, for the scanner workflow (VET_TOKEN)
 //   GET  /badge/gh/<owner>/<repo>.svg              badge for any checked repository
 // The cron trigger refreshes GitHub stats a few repositories at a time.
-import SITE from "../site.config.json";
+import SITE from "../site.config.json" with { type: "json" };
 import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt } from "./pages.js";
 import * as mail from "./email.js";
 import { discussPage, topicPage, newTopicPage, DCAT, DCATS, topicPath } from "./discuss.js";
@@ -39,6 +40,7 @@ import { vi as errVi } from "./errors.js";
 import { parseRepo, repoInfo, repoActivity, RateLimited, orgPeople } from "./github.js";
 import { handleAuth, currentUser, isAdmin, sessionFor, landing, safeReturn, randomToken, fromUs } from "./auth.js";
 import { clientScript, relay, track, RELAY } from "./analytics.js";
+import { keysOf, findListed, findTwin, movedTo, NOT_LISTED } from "./dedupe.js";
 
 const DAY = 86400000;
 const TYPES = ["app", "open-source"], STATUSES = ["live", "beta", "soon"], KINDS = ["people", "wild", "dev"];
@@ -294,6 +296,20 @@ async function checkHuman(env, form, ip) {
   return (await r.json()).success === true;
 }
 
+// The answer when a submitted website or repository is already listed: the same person's listing from
+// a moment ago (a double submit) comes back as if just made, without a new edit link (the first answer
+// and email have it); any other is refused with a link to it, and to its edit form if it is theirs.
+async function alreadyListed(env, user, keys, now) {
+  const twin = await findTwin(env, user.id, keys, now);
+  if (twin) return json({ slug: twin.slug, page: `/p/${twin.slug}`, owner: user.login, again: true });
+  const p = await findListed(env, keys);
+  return p ? taken(p, user) : null;
+}
+const taken = (p, user) => {
+  const mine = owns(user, p), msg = "Already on OpenYard.";
+  return json({ error: msg, error_vi: errVi(msg), listed: { slug: p.slug, name: p.name, page: `/p/${p.slug}`, mine, edit: mine ? `/submit?edit=${p.slug}` : null } }, 409);
+};
+
 async function submit(req, env, ctx) {
   const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
   if (!fromUs(req, new URL(req.url))) return fail("Bad origin.", 403);
@@ -307,6 +323,10 @@ async function submit(req, env, ctx) {
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM submits WHERE ip_hash IN (?1, ?3) AND created_at > ?2").bind(ipHash, now - DAY, ipHashBefore).first();
   const { mine } = await env.DB.prepare("SELECT COUNT(*) AS mine FROM projects WHERE owner_id = ?1 AND created_at > ?2").bind(user.id, now - DAY).first();
   if (n >= SUBMITS_PER_DAY || mine >= SUBMITS_PER_DAY) return fail("That is five projects today. Try again tomorrow.", 429);
+  // one listing per project (dedupe.js): a second click answers with the first listing, anything else already listed is refused
+  const keys = keysOf(form.get("url"), form.get("repo"));
+  const before = await alreadyListed(env, user, keys, now);
+  if (before) return before;
   let f; try { f = await readForm(env, form); } catch (e) { return fail(e.message); }
   // the project is theirs to edit from their profile, and a GitHub account is its maker unless they named someone
   if (user.provider !== "email" && !f.maintainers.length) f.maintainers = [user.login];
@@ -320,13 +340,17 @@ async function submit(req, env, ctx) {
   const logo = f.logoFile ? await storeUpload(env, f.logoFile, now) : site.logo || (f.ref ? `https://github.com/${f.ref.owner}.png?size=200` : null);
   const image = f.imageFile ? await storeUpload(env, f.imageFile, now) : site.image;
   const edit = token();
-  await env.DB.batch([
-    env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22)`)
-      .bind(slug, f.name, f.type, JSON.stringify(f.kinds), f.status, JSON.stringify(f.tagline), JSON.stringify(f.description), f.url, f.repo, f.license,
-        logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang),
-    env.DB.prepare("INSERT INTO submits (ip_hash, created_at) VALUES (?1, ?2)").bind(ipHash, now),
-  ]);
+  // inserted only if no listing got the same website or repository while this one was being read (a second click in flight)
+  const added = await env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang, url_key, repo_key)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24 ${NOT_LISTED("?23", "?24")}`)
+    .bind(slug, f.name, f.type, JSON.stringify(f.kinds), f.status, JSON.stringify(f.tagline), JSON.stringify(f.description), f.url, f.repo, f.license,
+      logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang, keys.url, keys.repo).run();
+  if (!added.meta.changes) {
+    const ours = [logo, image].filter(u => u?.startsWith("/u/")).map(u => u.slice(3));
+    if (ours.length) await env.DB.batch(ours.map(id => env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(id)));
+    return await alreadyListed(env, user, keys, now) || fail("Something went wrong on our side.", 500);
+  }
+  await env.DB.prepare("INSERT INTO submits (ip_hash, created_at) VALUES (?1, ?2)").bind(ipHash, now).run();
   if (f.ref) ctx.waitUntil(refreshOne(env, slug, f.ref, now).catch(() => {}));
   ctx.waitUntil(announce(env, [`/p/${slug}`]).catch(e => console.error(e)));
   ctx.waitUntil(wakeOg(env).catch(e => console.error(e)));
@@ -395,15 +419,19 @@ async function edit(req, env, ctx, slug) {
   if (await hitCount(env, "edit", [slug], now - DAY) >= 20 || await hitCount(env, "edit", ipKeys, now - DAY) >= 40) return fail("Too many changes to this project today. Try again tomorrow.", 429);
   await env.DB.batch([hit(env, "edit", slug, now), hit(env, "edit", ipKeys[0], now)]);
   let f; try { f = await readForm(env, form); } catch (e) { return fail(e.message); }
+  // a new website or repository must not be another listing's (an unchanged one is left alone)
+  const keys = keysOf(f.url, f.repo), was = keysOf(row.url, row.repo);
+  const other = (keys.url !== was.url || keys.repo !== was.repo) && await findListed(env, keys, slug);
+  if (other) return taken(other, user);
   const site = await sitePictures(env, { ...f, logoUrl: row.logo ? null : f.logoUrl, imageUrl: row.image ? null : f.imageUrl }, now);
   const logo = f.logoFile ? await storeUpload(env, f.logoFile, now) : row.logo || site.logo || (f.ref ? `https://github.com/${f.ref.owner}.png?size=200` : null);
   const image = f.imageFile ? await storeUpload(env, f.imageFile, now) : row.image || site.image;
   // keep the other language if the person only edited one
   const merge = (old, nu) => ({ ...JSON.parse(old), ...nu });
   await env.DB.prepare(`UPDATE projects SET name = ?2, type = ?3, kinds = ?4, status = ?5, tagline = ?6, description = ?7, url = ?8, repo = ?9, license = ?10,
-      logo = ?11, logo_style = ?12, image = ?13, color = ?14, maintainers = ?15, tags = ?16, updated_at = ?17 WHERE slug = ?1`)
+      logo = ?11, logo_style = ?12, image = ?13, color = ?14, maintainers = ?15, tags = ?16, updated_at = ?17, url_key = ?18, repo_key = ?19 WHERE slug = ?1`)
     .bind(slug, f.name, f.type, JSON.stringify(f.kinds), f.status, JSON.stringify(merge(row.tagline, f.tagline)), JSON.stringify(merge(row.description, f.description)),
-      f.url, f.repo, f.license, logo, f.logoFile ? "tile" : row.logo ? row.logo_style : site.logoStyle, image, f.color, JSON.stringify(f.maintainers.length ? f.maintainers : JSON.parse(row.maintainers)), JSON.stringify(f.tags), now).run();
+      f.url, f.repo, f.license, logo, f.logoFile ? "tile" : row.logo ? row.logo_style : site.logoStyle, image, f.color, JSON.stringify(f.maintainers.length ? f.maintainers : JSON.parse(row.maintainers)), JSON.stringify(f.tags), now, keys.url, keys.repo).run();
   // the pictures it replaces, if they were ours: nothing else points at a project's uploads
   const gone = [[row.logo, logo], [row.image, image]].filter(([old, nu]) => old?.startsWith("/u/") && old !== nu).map(([old]) => old.slice(3));
   if (gone.length) await env.DB.batch(gone.map(id => env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(id)));
@@ -1010,13 +1038,14 @@ const worker = {
       }
       if ((m = /^\/go\/([a-z0-9-]+)$/.exec(path))) {
         const p = await env.DB.prepare("SELECT url FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first();
-        if (!p) return Response.redirect(url.origin + "/projects", 302);
+        if (!p) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/go/${to}`, 301) : Response.redirect(url.origin + "/projects", 302); }
         ctx.waitUntil(click(req, env, m[1], now).catch(e => console.error("click", e)));
         return Response.redirect(p.url, 302);
       }
       if ((m = /^\/p\/([a-z0-9-]+?)(?:\.html)?\/?$/.exec(path))) {
         const html = await page(env, m[1]);
-        if (!html) return Response.redirect(url.origin + "/projects", 302);
+        // a listing hidden as a duplicate (moved_to) sends its old address to the one that was kept
+        if (!html) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}`, 301) : Response.redirect(url.origin + "/projects", 302); }
         return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=120" } });
       }
       if (path === "/api/vet/queue" && req.method === "GET") return scanner(req, env) ? vetQueue(env) : fail("Not allowed.", 403);
@@ -1054,7 +1083,7 @@ const worker = {
       }
       if ((m = /^\/p\/([a-z0-9-]+)\.md$/.exec(path))) {
         const row = await env.DB.prepare("SELECT * FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first();
-        if (!row) return new Response("No such project.\n", { status: 404, headers: MD });
+        if (!row) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}.md`, 301) : new Response("No such project.\n", { status: 404, headers: MD }); }
         const stats = await env.DB.prepare("SELECT stars FROM stats WHERE slug = ?1").bind(m[1]).first();
         const vet = await env.DB.prepare("SELECT * FROM vets WHERE slug = ?1").bind(m[1]).first();
         return new Response(projectMarkdown(toApi(row, now), stats, vet), { headers: MD });

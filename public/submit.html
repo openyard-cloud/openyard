@@ -75,6 +75,11 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
 .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .err{color:var(--bad);font-size:14.5px;font-weight:500}
+.err a{color:inherit;text-decoration:underline;text-underline-offset:3px}.err .btn{margin-left:10px;text-decoration:none;color:var(--ink);vertical-align:middle}
+.btn[aria-busy=true]{opacity:.8;cursor:progress}
+.btn[aria-busy=true]::before{content:"";width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.btn[aria-busy=true]::before{animation-duration:2s}}
 .side{position:sticky;top:88px}
 .side .lbl{display:block;margin-bottom:10px;color:var(--muted);font-weight:500;font-size:13px}
 .card{border-radius:22px;border:1px solid var(--line2);background:var(--solid);overflow:hidden;box-shadow:var(--shadow)}
@@ -184,9 +189,10 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
   <p class="lead" data-vi="Trang dự án đã có, và dự án có mặt trong mục Khoe dự án. Ghé trang dự án để trả lời mọi người nhé.">Your page is live, and it is in Showcase. Drop by your page and answer people there.</p>
   <div class="actions" style="margin-top:22px"><a class="btn dark" id="done-page" href="/" data-vi="Xem trang dự án">See your page</a><a class="btn line" href="/discuss/showcase" data-vi="Xem mục Khoe dự án">See Showcase</a></div>
   <div class="box">
-    <h2 data-vi="Link sửa riêng của bạn">Your private edit link</h2>
-    <p data-vi="Ai có link này đều sửa hay gỡ được dự án. Chúng mình cũng vừa gửi link này tới email của bạn.">Anyone with this link can change or remove the listing. We also sent it to your email.</p>
-    <div class="link"><input type="text" id="edit-link" readonly><button class="btn line sm" type="button" id="copy" data-vi="Chép">Copy</button></div>
+    <h2 id="link-h" data-vi="Link sửa riêng của bạn">Your private edit link</h2>
+    <p id="link-p" data-vi="Ai có link này đều sửa hay gỡ được dự án. Chúng mình cũng vừa gửi link này tới email của bạn.">Anyone with this link can change or remove the listing. We also sent it to your email.</p>
+    <p id="again" hidden data-vi="Bạn đã gửi dự án này rồi, nên nó chỉ được đăng một lần. Link sửa nằm trong email chúng mình đã gửi, và bạn cũng sửa được dự án từ trang Cài đặt.">You had already sent this project, so it is listed once. Your edit link is in the email we sent you, and you can also edit it from Settings.</p>
+    <div class="link" id="link-row"><input type="text" id="edit-link" readonly><button class="btn line sm" type="button" id="copy" data-vi="Chép">Copy</button></div>
     <p id="owned" hidden data-vi="Bạn đang đăng nhập, nên cũng sửa được dự án từ trang Cài đặt mà không cần link này.">You are signed in, so you can also edit it from Settings without this link.</p>
   </div>
 </section>
@@ -370,23 +376,44 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
     for (const [k, v] of Object.entries(extra)) fd.append(k, v);
     const editing = !!editSlug;
     if (editing && editToken) fd.append("token", editToken);
-    $("send").disabled = true;
+    busy(true);
+    let done = false;
     try {
       const r = await fetch(editing ? `/api/edit/${encodeURIComponent(editSlug)}` : "/api/submit", { method: "POST", body: fd });
       const d = await r.json();
+      if (r.status === 409 && d.listed) { listed(d.listed); return; }
       if (!r.ok) throw new Error((document.documentElement.lang === "vi" && d.error_vi || d.error));
+      done = true; // stays locked: the page moves on
       if (d.removed) { location.href = "/projects"; return; }
       if (editing) { location.href = d.page; return; }
       $("formgrid").hidden = true; document.querySelector(".hero").hidden = true;
       $("done-page").href = d.page;
-      $("edit-link").value = location.origin + d.edit;
-      if (d.owner) $("owned").hidden = false;
+      if (d.edit) $("edit-link").value = location.origin + d.edit;
+      else ["link-h", "link-p", "link-row"].forEach(id => $(id).hidden = true); // sent twice: the first answer and the email have the link
+      $("again").hidden = !d.again;
+      if (d.owner && d.edit) $("owned").hidden = false;
       $("done").classList.add("on"); scrollTo(0, 0);
       window.posthog?.capture?.("submit form sent"); // the last step of the submit funnel in PostHog
     } catch (e) {
       $("err").textContent = e.message || T("Something went wrong. Try again.", "Có lỗi xảy ra. Thử lại nhé.");
       if (window.turnstile && tsKey) turnstile.reset();
-    } finally { $("send").disabled = false; }
+    } finally { if (!done) busy(false); }
+  }
+  /* one send at a time: the button locks on click and says it is working */
+  let sending = false;
+  function busy(on) {
+    sending = on;
+    const b = $("send");
+    if (on) { b._label = [b.dataset.en, b.dataset.vi]; b.dataset.en = editSlug ? "Saving…" : "Sending…"; b.dataset.vi = editSlug ? "Đang lưu…" : "Đang gửi…"; }
+    else if (b._label) [b.dataset.en, b.dataset.vi] = b._label;
+    b.disabled = on; $("remove").disabled = on; b.setAttribute("aria-busy", on);
+    b.textContent = LANG === "vi" ? b.dataset.vi : b.dataset.en;
+  }
+  /* the website or repository is already listed: link to it, and to its edit form if it is theirs */
+  function listed(p) {
+    $("err").innerHTML = `${esc(T("Already on OpenYard:", "Đã có trên OpenYard:"))} <a href="${esc(p.page)}">${esc(p.name)}</a>`
+      + (p.mine && p.edit ? `<a class="btn line sm" href="${esc(p.edit)}">${esc(T("Edit this one", "Sửa dự án này"))}</a>` : "");
+    if (window.turnstile && tsKey) turnstile.reset();
   }
   form.addEventListener("submit", e => {
     e.preventDefault();
@@ -396,9 +423,10 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
     if (!/^https:\/\//.test($("f-url").value.trim())) { $("err").textContent = T("The link must start with https://", "Đường dẫn phải bắt đầu bằng https://"); return; }
     if (!form.querySelector("[name=kinds]:checked")) { $("err").textContent = T("Pick at least one kind.", "Chọn ít nhất một loại."); return; }
     if (!$("f-free").checked) { $("err").textContent = T("OpenYard lists free projects only.", "OpenYard chỉ nhận dự án miễn phí."); return; }
-    send();
+    if (!sending) send();
   });
   $("remove").addEventListener("click", () => {
+    if (sending) return;
     if ($("remove").dataset.sure) send({ remove: "yes" });
     else { $("remove").dataset.sure = "1"; $("remove").textContent = T("Click again to remove", "Bấm lần nữa để gỡ"); }
   });
