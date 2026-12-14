@@ -4,6 +4,7 @@
 const VI = {
   "A nickname is 3 to 24 letters, numbers or dashes, starting and ending with a letter or number.": "Biệt danh dài 3 đến 24 ký tự, gồm chữ, số hoặc dấu gạch ngang, bắt đầu và kết thúc bằng chữ hoặc số.",
   "Add your email so we can send you the edit link and tell you when people comment.": "Thêm email để chúng mình gửi link sửa và báo khi có người bình luận.",
+  "Already on OpenYard.": "Đã có trên OpenYard.",
   "Bad origin.": "Yêu cầu không hợp lệ.",
   "Bad repository.": "Repo không hợp lệ.",
   "Bad request.": "Yêu cầu không hợp lệ.",
