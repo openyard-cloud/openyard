@@ -695,7 +695,7 @@ export function projectPage(p, all, site, stats, now = Date.now(), vet = null) {
     "@context": "https://schema.org", "@type": "SoftwareApplication", name: p.name, description: en(p.description),
     url, image: image.url, applicationCategory: p.kinds.includes("dev") ? "DeveloperApplication" : "WebApplication",
     isAccessibleForFree: true, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-    ...(p.license ? { license: p.license } : {}), author: maker, sameAs: [p.url, p.repo].filter(Boolean), keywords: (p.tags || []).join(", ") || undefined,
+    ...(p.license ? { license: p.license } : {}), author: maker, sameAs: [...new Set([p.url, p.repo].filter(Boolean))], keywords: (p.tags || []).join(", ") || undefined,
   }, {
     "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: [
       { "@type": "ListItem", position: 1, name: "OpenYard", item: ORIGIN },
