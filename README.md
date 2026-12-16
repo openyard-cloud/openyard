@@ -18,6 +18,8 @@ OpenYard is a shared yard for people who make free things. You build on your own
 
 Fill in the form at **[openyard.cloud/submit](https://openyard.cloud/submit)**. Sign in with GitHub or with your email, paste your GitHub link to fill it in, send it, and your project is live right away. You get a private link to edit or remove it later.
 
+Or let your AI coding agent do it: ask it to *"Read https://openyard.cloud/agents.md and list my project on OpenYard."* It reads your repository or site and sends a draft, and you open the claim link it gives you, sign in and press Publish. With a personal token from [Settings](https://openyard.cloud/settings) it can publish and keep the listing up to date by itself, and there is a remote MCP server at `/mcp`. See [openyard.cloud/agents](https://openyard.cloud/agents).
+
 There is one rule: **it has to be free to use.** Open source is welcome but not required. Any stage, any stack, any size.
 
 Want `yourproject.openyard.cloud`? Ask in [Discuss](https://openyard.cloud/discuss/ideas).

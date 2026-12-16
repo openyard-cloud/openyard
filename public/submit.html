@@ -97,6 +97,10 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
 .done h2{font-size:clamp(28px,4vw,40px);margin-bottom:10px}
 .done .box{margin-top:22px}
 .link{display:flex;gap:8px;margin-top:10px}.link input{flex:1;font-size:13.5px}
+.ai{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:22px;max-width:720px;padding:12px 12px 12px 16px;border-radius:18px;border:1px solid var(--line2);background:color-mix(in srgb,var(--solid) 80%,transparent)}
+.ai .aih{display:flex;flex-direction:column;gap:2px;flex:1;min-width:220px}.ai b{font-size:14.5px;font-weight:600}.ai .aih span{font-size:13px;color:var(--muted)}.ai .aih a{text-decoration:underline;text-underline-offset:3px}
+.ai code{display:block;margin-top:6px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);overflow-wrap:anywhere}
+.ai .btn{height:40px;padding:0 16px;font-size:14px}
 .warn{display:flex;gap:10px;padding:12px 14px;border-radius:12px;background:rgba(245,159,0,.12);color:#b8700a;font-size:14px;margin-top:12px}
 @media (prefers-color-scheme: dark){.warn{color:#ffc56b}}
 </style>
@@ -112,6 +116,11 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
   <div class="eyebrow" id="eye" data-vi="Gửi dự án">Share your project</div>
   <h1 id="title" data-vi="Đưa dự án của bạn lên OpenYard.">Put your project in the yard.</h1>
   <p class="lead" id="lead" data-vi="Điền form, bấm gửi là dự án có trang riêng và hiện trong danh sách ngay. Luật chỉ có một: phải miễn phí.">Fill in the form, send it, and your project gets its own page and shows up in the list right away. One rule: it has to be free.</p>
+  <div class="ai" id="ai">
+    <div class="aih"><b data-vi="Để AI agent làm giúp">Let your AI agent do it</b><span><span data-vi="Dán câu này vào Claude Code, Codex hay Cursor. Agent soạn sẵn, bạn xem lại rồi đăng.">Paste this into Claude Code, Codex or Cursor. It drafts the listing, you check it and publish.</span> <a href="/agents" data-vi="Cách hoạt động">How it works</a></span>
+      <code id="ai-prompt">Read https://openyard.cloud/agents.md and list my project &lt;repo or site&gt; on OpenYard.</code></div>
+    <button class="btn line" type="button" id="ai-copy" data-vi="Chép câu lệnh">Copy prompt</button>
+  </div>
 </div></header>
 
 <main class="wrap">
@@ -341,6 +350,7 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
 
   /* edit mode: /submit?edit=<slug>#<token>, or /submit?edit=<slug> when signed in as its owner */
   const editSlug = new URLSearchParams(location.search).get("edit"), editToken = location.hash.slice(1);
+  if (editSlug) $("ai").hidden = true; // editing: the agent box is for new listings
   if (editSlug) {
     fetch(`/api/edit/${encodeURIComponent(editSlug)}`, { credentials: "same-origin", headers: editToken ? { "X-Edit-Token": editToken } : {} }).then(async r => {
       const p = await r.json();
@@ -430,6 +440,7 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
     if ($("remove").dataset.sure) send({ remove: "yes" });
     else { $("remove").dataset.sure = "1"; $("remove").textContent = T("Click again to remove", "Bấm lần nữa để gỡ"); }
   });
+  $("ai-copy").addEventListener("click", () => { navigator.clipboard?.writeText($("ai-prompt").textContent).then(() => { $("ai-copy").textContent = T("Copied", "Đã chép"); }, () => {}); });
   $("copy").addEventListener("click", () => { $("edit-link").select(); navigator.clipboard?.writeText($("edit-link").value); $("copy").textContent = T("Copied", "Đã chép"); });
 
   if (location.hash === "#repo") $("f-repo").focus();

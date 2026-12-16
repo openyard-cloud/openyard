@@ -31,6 +31,19 @@ export async function currentUser(req, env) {
     WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.deleted_at IS NULL`).bind(await sha256(tok), Date.now()).first();
 }
 
+// A personal token for AI agents (made in /settings, sent as Authorization: Bearer oy_…): the
+// account it belongs to, or null. Only its hash is stored, and the token itself is never logged.
+export const TOKEN_RE = /^oy_[A-Za-z0-9_-]{20,80}$/;
+export async function tokenUser(env, header) {
+  const m = /^Bearer\s+(\S+)\s*$/.exec(header || "");
+  if (!m || !TOKEN_RE.test(m[1])) return null;
+  const now = Date.now();
+  const u = await env.DB.prepare(`SELECT u.id, u.login, u.name, u.avatar, u.banned, u.provider, u.email, u.email_ok, u.interests, u.bio, u.onboarded_at, u.created_at, t.id AS token_id, t.last_used_at
+    FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND u.deleted_at IS NULL`).bind(await sha256(m[1])).first();
+  if (u && (!u.last_used_at || now - u.last_used_at > 60000)) await env.DB.prepare("UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1").bind(u.token_id, now).run();
+  return u;
+}
+
 // Admins are GitHub accounts named by their numeric GitHub id (ADMIN_IDS), never by login: a login
 // can be renamed and then registered by someone else, and email accounts pick their own nickname.
 export const isAdmin = (env, user) => !!user && user.provider === "github" && String(env.ADMIN_IDS || "").split(/[,\s]+/).filter(Boolean).includes(String(user.id));

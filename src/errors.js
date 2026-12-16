@@ -67,6 +67,18 @@ const VI = {
   "Your GitHub account does not own this project's repository.": "Tài khoản GitHub của bạn không sở hữu repo của dự án này.",
   "The TXT record is not there yet. DNS can take a few minutes; try again soon.": "Chưa thấy bản ghi TXT. DNS có thể mất vài phút để cập nhật; thử lại sau ít phút nhé.",
   "The tag is not on the page yet. Publish it, then try again.": "Chưa thấy thẻ trên trang. Hãy đăng thẻ lên rồi thử lại.",
+  // AI agents (/agents.md)
+  "That token does not work. Make a new one in Settings.": "Token này không dùng được. Hãy tạo token mới ở trang Cài đặt.",
+  "Send your token: Authorization: Bearer oy_…": "Gửi kèm token: Authorization: Bearer oy_…",
+  "Send at most 16 KB of JSON.": "Chỉ gửi tối đa 16 KB JSON.",
+  "Too many requests from this connection. Wait an hour.": "Kết nối này gửi quá nhiều yêu cầu. Đợi một tiếng nhé.",
+  "That is ten drafts from this connection today. Try again tomorrow.": "Hôm nay kết nối này đã gửi mười bản nháp. Hãy thử lại vào ngày mai.",
+  "Only the project's owner can change it.": "Chỉ chủ dự án mới sửa được.",
+  "This draft is gone. It was published or discarded, or it expired.": "Bản nháp này không còn nữa. Nó đã được đăng, đã bị bỏ, hoặc đã hết hạn.",
+  "Publishing already. Wait a moment.": "Đang đăng rồi. Đợi một chút nhé.",
+  "No such token.": "Không có token này.",
+  "Give the token a name of at most 40 characters.": "Đặt tên cho token, tối đa 40 ký tự.",
+  "You have ten tokens. Revoke one first.": "Bạn đã có mười token. Hãy thu hồi bớt một cái trước.",
 };
 /** The Vietnamese for an API message, or undefined. */
 export function vi(msg) {
