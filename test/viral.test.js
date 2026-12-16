@@ -125,14 +125,16 @@ test("the cron freezes the week that just ended, tells its top 10 once, and the 
   await worker.scheduled({ scheduledTime: monday + 3600000 }, env, ctx); await Promise.all(pending.splice(0));
   assert.equal(outbox().filter(m => m.subject.includes("of the week")).length, 2);
 
-  sql("UPDATE top_ranks SET stars = 3 WHERE slug = 'alpha'");
+  sql("UPDATE top_ranks SET stars = 3 WHERE slug = 'alpha'"); // 3 new that week
+  sql("INSERT INTO stats (slug, stars, updated_at) VALUES ('alpha', 1234, 1)"); // 1,234 in all
   const r = await get("/top/2026-W50");
   assert.equal(r.status, 200);
   const html = await r.text();
   assert.match(html, /Final: these ranks never change/);
-  // new GitHub stars read as gained that week (+3), never as the repository's total
-  assert.match(html, /title="New GitHub stars this week"[^>]*>.*?<b>\+3<\/b>/);
-  assert.match(html, /Every number on this page counts that week only/);
+  // the star count is the repository's total, as GitHub shows it; a project without one shows none
+  assert.match(html, /title="GitHub stars"[^>]*>.*?<b>1\.2k<\/b>/);
+  assert.equal((html.match(/title="GitHub stars"/g) || []).length, 1);
+  assert.match(html, /Likes, comments and visits count that week only/);
   assert.match(html, /href="\/p\/alpha\?ref=top"/);
   assert.match(r.headers.get("Cache-Control"), /public/);
 });
