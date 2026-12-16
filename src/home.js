@@ -81,12 +81,12 @@ export function homePage({ all, site, pulse, talk, now = Date.now() }) {
     <div class="guest">
       <h1 id="hello-h">${t("The yard for people who make free software", "Nơi tụ họp của những người làm phần mềm miễn phí")}</h1>
       <p>${t("Free apps, wild ideas and open tools, shown by the people who made them. Try them, say what you think, and ask when you are stuck. Every repository is checked for malware.", "App miễn phí, ý tưởng điên rồ và công cụ mở, do chính người làm mang tới. Dùng thử, góp ý, và hỏi khi bí. Mọi repo đều được kiểm tra mã độc.")}</p>
-      <div class="acts"><a class="btn dark" href="/submit">${t("Share your project", "Chia sẻ dự án")}</a><a class="btn line" href="/signin?return=/">${t("Join the yard", "Tham gia")}</a><a class="more" href="/about">${t("How it works", "Cách hoạt động")} ${ARROW}</a></div>
+      <div class="acts"><a class="btn dark" href="/submit">${t("Share your project", "Chia sẻ dự án")}</a><a class="btn line" href="/signin?return=/">${t("Join the yard", "Tham gia")}</a><a class="more" href="/agents">${t("Or let your AI agent list it", "Hoặc để AI agent đưa lên")} ${ARROW}</a><a class="more" href="/about">${t("How it works", "Cách hoạt động")} ${ARROW}</a></div>
     </div>
     <div class="member" hidden>
       <div class="hi"><img alt="" id="hi-av"><div><h2 style="margin:0;font-size:clamp(22px,3vw,30px);letter-spacing:-.03em">${t("Welcome back", "Chào mừng trở lại")}, <span id="hi-name"></span></h2>
       <p style="margin-top:4px">${t("Here is what has been happening in the yard.", "Đây là những gì đang diễn ra ở OpenYard.")}</p></div></div>
-      <div class="acts"><a class="btn dark" href="/submit">${t("Share a project", "Chia sẻ dự án")}</a><a class="btn line" href="/discuss/new">${t("Start a topic", "Mở chủ đề")}</a></div>
+      <div class="acts"><a class="btn dark" href="/submit">${t("Share a project", "Chia sẻ dự án")}</a><a class="btn line" href="/discuss/new">${t("Start a topic", "Mở chủ đề")}</a><a class="more" href="/agents">${t("Or let your AI agent list it", "Hoặc để AI agent đưa lên")} ${ARROW}</a></div>
     </div>
   </section>
   <div class="lcols">

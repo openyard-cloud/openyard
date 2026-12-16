@@ -5,6 +5,10 @@
 //   POST /api/submit           add a project (signed in with GitHub or email; a per-account and per-IP limit)
 //                              one listing per project: a website or repository already listed is refused (dedupe.js)
 //   GET/POST /api/edit/<slug>  change or remove a project with the edit token from submitting
+//   POST /api/agent/projects, PUT /api/agent/projects/<slug>   AI agents: a draft to claim, or with a
+//                              personal token publish and update (agents.js; /agents.md, /agents, /mcp)
+//   GET  /claim/d_<token>, POST /api/drafts/<token>/(publish|discard)   publish an agent's draft
+//   POST /api/tokens, DELETE /api/tokens/<id>   personal tokens for agents, from /settings
 //   GET  /projects, /apps, /open-source, /for-people, /wild-ideas, /dev-tools, /tags/<tag>, /about, /community   (hub.js)
 //   GET  /p/<slug>             project page      GET /go/<slug>  counted redirect to the project
 //   GET  /u/<id>               uploaded logo or screenshot     GET /sitemap.xml
@@ -28,7 +32,8 @@
 //   GET  /badge/gh/<owner>/<repo>.svg              badge for any checked repository
 // The cron trigger refreshes GitHub stats a few repositories at a time.
 import SITE from "../site.config.json" with { type: "json" };
-import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt } from "./pages.js";
+import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
+import { agentsMd, agentsPage, draftPage, MCP_TOOLS, MCP_INSTRUCTIONS } from "./agents.js";
 import * as mail from "./email.js";
 import { discussPage, topicPage, newTopicPage, DCAT, DCATS, topicPath } from "./discuss.js";
 import { welcomePage, settingsPage, profilePage, privacyPage, signinPage, signinConfirmPage, claimPage } from "./account.js";
@@ -38,7 +43,7 @@ import { VI_OK, viPath, toVietnamese } from "./i18n.js";
 import { siteMeta, grabImage, grabLogo, publicHttps, dnsTxt } from "./scrape.js";
 import { vi as errVi } from "./errors.js";
 import { parseRepo, repoInfo, repoActivity, RateLimited, orgPeople } from "./github.js";
-import { handleAuth, currentUser, isAdmin, sessionFor, landing, safeReturn, randomToken, fromUs } from "./auth.js";
+import { handleAuth, currentUser, tokenUser, isAdmin, sessionFor, landing, safeReturn, randomToken, fromUs } from "./auth.js";
 import { clientScript, relay, track, RELAY } from "./analytics.js";
 import { keysOf, findListed, findTwin, movedTo, NOT_LISTED } from "./dedupe.js";
 
@@ -251,12 +256,23 @@ async function storeUpload(env, img, now) {
   return `/u/${id}`;
 }
 
-// Reads and checks the submit/edit form. Returns the project fields or throws an Error with a message for the person.
-async function readForm(env, form) {
+// The submit/edit form (FormData) or an agent's JSON body, read the same way: get(k) is one text
+// value, all(k) a list. In JSON, a list may be an array or "a, b"; free may be true or "yes".
+function fieldsOf(src) {
+  if (typeof src?.getAll === "function") return { get: k => src.get(k), all: k => src.getAll(k).map(String) };
+  const one = v => Array.isArray(v) ? v.join(", ") : v === true ? "yes" : typeof v === "string" || typeof v === "number" ? String(v) : "";
+  const many = v => Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : typeof v === "string" ? v.split(/[,\s]+/).filter(Boolean) : [];
+  return { get: k => one(src?.[k]), all: k => many(src?.[k]) };
+}
+
+// Reads and checks a project from the form or an agent (fieldsOf). Returns the project fields or
+// throws an Error with a message for the person. Pictures from an agent are links only (logo_url, image_url).
+async function readProject(env, src) {
+  const form = fieldsOf(src);
   const get = k => String(form.get(k) ?? "").trim();
   const lang = get("lang") === "vi" ? "vi" : "en";
   const name = get("name"), url = get("url"), repo = get("repo"), tagline = get("tagline"), description = get("description");
-  const kinds = form.getAll("kinds").map(String).filter(k => KINDS.includes(k));
+  const kinds = [...new Set(form.all("kinds").filter(k => KINDS.includes(k)))];
   const status = STATUSES.includes(get("status")) ? get("status") : "live";
   if (!name || name.length > 40) throw new Error("Add a name of at most 40 characters.");
   if (!isHttps(url)) throw new Error("The link must start with https://");
@@ -311,7 +327,7 @@ const taken = (p, user) => {
 };
 
 async function submit(req, env, ctx) {
-  const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
+  const ip = req.headers.get("CF-Connecting-IP") || "0";
   if (!fromUs(req, new URL(req.url))) return fail("Bad origin.", 403);
   // a project belongs to an account: signing in (GitHub, or a link sent to an email) is the check against spam
   const user = await currentUser(req, env);
@@ -319,15 +335,22 @@ async function submit(req, env, ctx) {
   if (user.banned) return fail("Not allowed.", 403);
   let form; try { form = await req.formData(); } catch { return fail("Send the form as multipart/form-data."); }
   if (String(form.get("website") || "")) return fail("Could not verify you are human. Reload and try again.", 403); // honeypot
+  return publish(env, ctx, user, form, { ip, via: "form" });
+}
+
+// A new listing that belongs to `user`, from the submit form, a claimed agent draft or an agent's
+// token (via: form | agent-claim | agent-token). The same limits, checks, dedupe, email and edit link
+// for all three. src is FormData or a plain object (fieldsOf). Returns the Response to send.
+async function publish(env, ctx, user, src, { ip, via, agent = null, now = Date.now() }) {
   const [ipHash, ipHashBefore] = await ipHashes(ip, "openyard", now);
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM submits WHERE ip_hash IN (?1, ?3) AND created_at > ?2").bind(ipHash, now - DAY, ipHashBefore).first();
   const { mine } = await env.DB.prepare("SELECT COUNT(*) AS mine FROM projects WHERE owner_id = ?1 AND created_at > ?2").bind(user.id, now - DAY).first();
   if (n >= SUBMITS_PER_DAY || mine >= SUBMITS_PER_DAY) return fail("That is five projects today. Try again tomorrow.", 429);
   // one listing per project (dedupe.js): a second click answers with the first listing, anything else already listed is refused
-  const keys = keysOf(form.get("url"), form.get("repo"));
+  const raw = fieldsOf(src), keys = keysOf(raw.get("url"), raw.get("repo"));
   const before = await alreadyListed(env, user, keys, now);
   if (before) return before;
-  let f; try { f = await readForm(env, form); } catch (e) { return fail(e.message); }
+  let f; try { f = await readProject(env, src); } catch (e) { return fail(e.message); }
   // the project is theirs to edit from their profile, and a GitHub account is its maker unless they named someone
   if (user.provider !== "email" && !f.maintainers.length) f.maintainers = [user.login];
   // where we tell them about their listing; a signed-in person's account email will do
@@ -341,10 +364,10 @@ async function submit(req, env, ctx) {
   const image = f.imageFile ? await storeUpload(env, f.imageFile, now) : site.image;
   const edit = token();
   // inserted only if no listing got the same website or repository while this one was being read (a second click in flight)
-  const added = await env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang, url_key, repo_key)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24 ${NOT_LISTED("?23", "?24")}`)
+  const added = await env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang, url_key, repo_key, via)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24, ?25 ${NOT_LISTED("?23", "?24")}`)
     .bind(slug, f.name, f.type, JSON.stringify(f.kinds), f.status, JSON.stringify(f.tagline), JSON.stringify(f.description), f.url, f.repo, f.license,
-      logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang, keys.url, keys.repo).run();
+      logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang, keys.url, keys.repo, via).run();
   if (!added.meta.changes) {
     const ours = [logo, image].filter(u => u?.startsWith("/u/")).map(u => u.slice(3));
     if (ours.length) await env.DB.batch(ours.map(id => env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(id)));
@@ -354,7 +377,7 @@ async function submit(req, env, ctx) {
   if (f.ref) ctx.waitUntil(refreshOne(env, slug, f.ref, now).catch(() => {}));
   ctx.waitUntil(announce(env, [`/p/${slug}`]).catch(e => console.error(e)));
   ctx.waitUntil(wakeOg(env).catch(e => console.error(e)));
-  ctx.waitUntil(track(env, "project submitted", user.id, { slug, type: f.type, kinds: f.kinds, has_repo: !!f.repo, lang: f.lang }));
+  ctx.waitUntil(track(env, "project submitted", user.id, { slug, type: f.type, kinds: f.kinds, has_repo: !!f.repo, lang: f.lang, via, ...(agent ? { agent } : {}) }));
   ctx.waitUntil(mail.live(env, slug, `/submit?edit=${slug}#${edit}`).then(() => mail.drain(env, 3)).catch(e => console.error("live mail", e)));
   return json({ slug, page: `/p/${slug}`, edit: `/submit?edit=${slug}#${edit}`, owner: user.login }, 201);
 }
@@ -414,11 +437,18 @@ async function edit(req, env, ctx, slug) {
     await env.DB.prepare("UPDATE projects SET hidden = 1, updated_at = ?2 WHERE slug = ?1").bind(slug, now).run();
     return json({ removed: slug });
   }
+  return saveEdit(env, ctx, row, form, { user, ip: req.headers.get("CF-Connecting-IP") || "0", now });
+}
+
+// A change to a listing someone may edit (the edit form, or its owner's agent with a token): the
+// same daily limits, checks and dedupe for both. src is FormData or a plain object (fieldsOf).
+async function saveEdit(env, ctx, row, src, { user, ip, now }) {
+  const slug = row.slug;
   // Each change may store new pictures: at most 20 a day per project and 40 per connection.
-  const ipKeys = await ipHashes(req.headers.get("CF-Connecting-IP") || "0", "edit", now);
+  const ipKeys = await ipHashes(ip, "edit", now);
   if (await hitCount(env, "edit", [slug], now - DAY) >= 20 || await hitCount(env, "edit", ipKeys, now - DAY) >= 40) return fail("Too many changes to this project today. Try again tomorrow.", 429);
   await env.DB.batch([hit(env, "edit", slug, now), hit(env, "edit", ipKeys[0], now)]);
-  let f; try { f = await readForm(env, form); } catch (e) { return fail(e.message); }
+  let f; try { f = await readProject(env, src); } catch (e) { return fail(e.message); }
   // a new website or repository must not be another listing's (an unchanged one is left alone)
   const keys = keysOf(f.url, f.repo), was = keysOf(row.url, row.repo);
   const other = (keys.url !== was.url || keys.repo !== was.repo) && await findListed(env, keys, slug);
@@ -445,6 +475,209 @@ async function edit(req, env, ctx, slug) {
   ctx.waitUntil(announce(env, [`/p/${slug}`]).catch(e => console.error(e)));
   ctx.waitUntil(wakeOg(env).catch(e => console.error(e)));
   return json({ slug, page: `/p/${slug}` });
+}
+
+// ---------- AI agents (/agents.md, agents.js) ----------
+// POST /api/agent/projects  JSON: without a token, a draft a person publishes from /claim/<token>;
+//                           with Authorization: Bearer oy_…, published at once as that account.
+// PUT  /api/agent/projects/<slug>   the owner's token changes a listing (the same rules as the edit form)
+// POST /api/drafts/<token>/(publish|discard)   the buttons on the claim page
+// POST /api/tokens, DELETE /api/tokens/<id>    personal tokens, made and revoked in /settings
+const AGENT_BODY_MAX = 16 * 1024, DRAFTS_PER_DAY = 10, AGENT_CALLS_PER_HOUR = 60, DRAFT_DAYS = 7, TOKENS_PER_USER = 10;
+// What an agent may send; anything else is dropped before a draft is stored.
+const AGENT_FIELDS = ["name", "url", "repo", "tagline", "description", "kinds", "status", "tags", "lang", "email", "maintainer", "logo_url", "image_url", "free"];
+const DRAFT_RE = /^d_[A-Za-z0-9_-]{20,60}$/;
+const agentFields = b => Object.fromEntries(AGENT_FIELDS.filter(k => b[k] !== undefined && b[k] !== null).map(k => [k,
+  k === "free" ? [true, "true", "yes"].includes(b[k]) : Array.isArray(b[k]) ? b[k].slice(0, 10).map(x => clip(x, 100)) : clip(b[k], 1000)]));
+const agentName = b => clip(String(b.agent ?? "").replace(/[\u0000-\u001f<>]/g, "").trim(), 40) || null;
+// What the claim page and the agent see of a checked project.
+const previewOf = f => ({ name: f.name, url: f.url, repo: f.repo, type: f.type, license: f.license, kinds: f.kinds, status: f.status, tags: f.tags, lang: f.lang,
+  tagline: f.tagline[f.lang], description: f.description[f.lang], maintainers: f.maintainers, email: f.email, logo_url: f.logoUrl, image_url: f.imageUrl });
+
+// The JSON body, at most 16 KB, or the Response that refuses it.
+async function agentBody(req) {
+  if (+(req.headers.get("Content-Length") || 0) > AGENT_BODY_MAX) return fail("Send at most 16 KB of JSON.", 413);
+  const text = await req.text();
+  if (new TextEncoder().encode(text).length > AGENT_BODY_MAX) return fail("Send at most 16 KB of JSON.", 413);
+  let b; try { b = JSON.parse(text); } catch { return fail("Send JSON."); }
+  return b && typeof b === "object" && !Array.isArray(b) ? b : fail("Send JSON.");
+}
+// Answers for agents use full links: page, edit_url, listed.page, listed.edit.
+async function forAgent(res, origin) {
+  if (!(res.headers.get("Content-Type") || "").includes("json")) return res;
+  const d = await res.json(), full = p => typeof p === "string" && p.startsWith("/") ? origin + p : p;
+  if (d.page) d.page = full(d.page);
+  if (d.edit) { d.edit_url = full(d.edit); delete d.edit; }
+  if (d.listed) { d.listed.page = full(d.listed.page); d.listed.edit = full(d.listed.edit); }
+  return json(d, res.status, { "Cache-Control": "no-store" });
+}
+// Every agent call counts toward an hourly limit per connection (a GitHub look-up costs our quota).
+async function agentCalls(env, ip, now) {
+  const keys = await ipHashes(ip, "agent", now);
+  if (await hitCount(env, "agent", keys, now - 3600000) >= AGENT_CALLS_PER_HOUR) return fail("Too many requests from this connection. Wait an hour.", 429);
+  await hit(env, "agent", keys[0], now).run();
+  return null;
+}
+// The account of the Bearer token, or a Response when the token is missing (need) or does not work.
+async function agentUser(req, env, need) {
+  const auth = req.headers.get("Authorization");
+  if (!auth) return need ? fail("Send your token: Authorization: Bearer oy_…", 401) : null;
+  const user = await tokenUser(env, auth);
+  if (!user) return fail("That token does not work. Make a new one in Settings.", 401);
+  if (user.banned) return fail("Not allowed.", 403);
+  return user;
+}
+
+// A project from an agent: a draft (no token), or published at once (token). mcp() calls it too.
+async function agentList(env, ctx, origin, b, user, ip, now) {
+  const fields = agentFields(b), agent = agentName(b);
+  if (user) return forAgent(await publish(env, ctx, user, fields, { ip, via: "agent-token", agent, now }), origin);
+  const draftKeys = await ipHashes(ip, "draft", now);
+  if (await hitCount(env, "draft", draftKeys, now - DAY) >= DRAFTS_PER_DAY) return fail("That is ten drafts from this connection today. Try again tomorrow.", 429);
+  const listed = await findListed(env, keysOf(fields.url, fields.repo));
+  if (listed) return forAgent(taken(listed, null), origin);
+  let f; try { f = await readProject(env, fields); } catch (e) { return fail(e.message); }
+  const tok = `d_${randomToken(24)}`, expires = now + DRAFT_DAYS * DAY, preview = previewOf(f);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO drafts (token_hash, body, preview, agent, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(await sha256(tok), JSON.stringify(fields), JSON.stringify(preview), agent, now, expires),
+    hit(env, "draft", draftKeys[0], now),
+  ]);
+  return json({ claim_url: `${origin}/claim/${tok}`, expires_at: new Date(expires).toISOString(), preview }, 201, { "Cache-Control": "no-store" });
+}
+
+async function agentProjects(req, env, ctx, url) {
+  const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
+  const limited = await agentCalls(env, ip, now);
+  if (limited) return limited;
+  const user = await agentUser(req, env, false);
+  if (user instanceof Response) return user;
+  const b = await agentBody(req);
+  if (b instanceof Response) return b;
+  return agentList(env, ctx, url.origin, b, user, ip, now);
+}
+
+// PUT /api/agent/projects/<slug>: fields left out keep their current value.
+async function agentUpdate(req, env, ctx, url, slug) {
+  const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
+  const limited = await agentCalls(env, ip, now);
+  if (limited) return limited;
+  const user = await agentUser(req, env, true);
+  if (user instanceof Response) return user;
+  const row = await env.DB.prepare("SELECT * FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
+  if (!row) return fail("No such project.", 404);
+  if (!owns(user, row)) return fail("Only the project's owner can change it.", 403);
+  const b = await agentBody(req);
+  if (b instanceof Response) return b;
+  const tl = JSON.parse(row.tagline), ds = JSON.parse(row.description);
+  const lang = b.lang === "vi" || b.lang === "en" ? b.lang : tl.en ? "en" : "vi";
+  const was = { name: row.name, url: row.url, repo: row.repo || "", tagline: tl[lang] || "", description: ds[lang] || "", kinds: JSON.parse(row.kinds), status: row.status,
+    tags: JSON.parse(row.tags || "[]"), lang, maintainer: JSON.parse(row.maintainers || "[]")[0] || "", color: row.color || "", free: true };
+  return forAgent(await saveEdit(env, ctx, row, { ...was, ...agentFields(b) }, { user, ip, now }), url.origin);
+}
+
+const draftRow = async (env, tok, now) => DRAFT_RE.test(tok) ? env.DB.prepare("SELECT * FROM drafts WHERE token_hash = ?1 AND expires_at > ?2").bind(await sha256(tok), now).first() : null;
+const DRAFT_GONE = "This draft is gone. It was published or discarded, or it expired.";
+
+// The claim page's buttons. Publishing needs a signed-in account; the claim link alone can discard.
+async function draftAction(req, env, ctx, url, tok, action) {
+  const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0", th = await sha256(tok);
+  if (!fromUs(req, url)) return fail("Bad origin.", 403);
+  if (action === "discard") {
+    const gone = await env.DB.prepare("DELETE FROM drafts WHERE token_hash = ?1 RETURNING token_hash").bind(th).first();
+    return gone ? json({ discarded: true }) : fail(DRAFT_GONE, 410);
+  }
+  const user = await currentUser(req, env);
+  if (!user) return fail("Sign in first.", 401);
+  if (user.banned) return fail("Not allowed.", 403);
+  // one Publish at a time: a second click while the first is under way is told so
+  const d = await env.DB.prepare("UPDATE drafts SET busy_until = ?3 WHERE token_hash = ?1 AND expires_at > ?2 AND (busy_until IS NULL OR busy_until < ?2) RETURNING body, agent")
+    .bind(th, now, now + 60000).first();
+  if (!d) return (await draftRow(env, tok, now)) ? fail("Publishing already. Wait a moment.", 409) : fail(DRAFT_GONE, 410);
+  const res = await publish(env, ctx, user, JSON.parse(d.body), { ip, via: "agent-claim", agent: d.agent, now });
+  await env.DB.prepare(res.ok ? "DELETE FROM drafts WHERE token_hash = ?1" : "UPDATE drafts SET busy_until = NULL WHERE token_hash = ?1").bind(th).run();
+  return res;
+}
+
+// GET /claim/<draft token>: the draft as its card, with Publish and Discard. Not cached, not indexed,
+// and no Referer leaves the page (the token is in its address and the pictures may be on other sites).
+async function claimDraft(req, env, tok, now) {
+  const headers = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" };
+  const [d, user] = [await draftRow(env, tok, now), await currentUser(req, env)];
+  if (!d) return new Response(draftPage({ site: SITE, user }), { status: 410, headers });
+  const body = JSON.parse(d.body), listed = await findListed(env, keysOf(body.url, body.repo));
+  return new Response(draftPage({ site: SITE, user, token: tok, draft: d, preview: JSON.parse(d.preview), listed: listed && { slug: listed.slug, name: listed.name, mine: owns(user, listed) }, now }), { headers });
+}
+
+// POST /mcp: a small remote MCP server (Streamable HTTP, stateless JSON-RPC, no sessions or
+// streams) with list_project, check_repo and search_projects. A Bearer token makes list_project publish.
+const MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+async function mcp(req, env, ctx, url) {
+  if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
+  const raw = +(req.headers.get("Content-Length") || 0) > AGENT_BODY_MAX ? "" : await req.text();
+  let b = null; try { b = raw.length <= AGENT_BODY_MAX ? JSON.parse(raw) : null; } catch {}
+  if (!b || typeof b !== "object" || (Array.isArray(b) && (!b.length || b.length > 10))) return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Send one JSON-RPC message (or a batch of at most 10), at most 16 KB." } }, 400);
+  const answer = async m => {
+    const ok = result => ({ jsonrpc: "2.0", id: m.id, result }), err = (code, message) => ({ jsonrpc: "2.0", id: m.id ?? null, error: { code, message } });
+    if (!m || m.jsonrpc !== "2.0" || typeof m.method !== "string") return err(-32600, "Not a JSON-RPC 2.0 request.");
+    if (m.id === undefined) return null; // a notification, such as notifications/initialized
+    if (m.method === "initialize") return ok({ protocolVersion: MCP_VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : MCP_VERSIONS[0],
+      capabilities: { tools: {} }, serverInfo: { name: "openyard", title: "OpenYard", version: "1.0.0" }, instructions: MCP_INSTRUCTIONS });
+    if (m.method === "ping") return ok({});
+    if (m.method === "tools/list") return ok({ tools: MCP_TOOLS });
+    if (m.method !== "tools/call") return err(-32601, `No method ${clip(m.method, 60)}.`);
+    const limited = await agentCalls(env, ip, now);
+    const tool = m.params?.name, args = m.params?.arguments && typeof m.params.arguments === "object" ? m.params.arguments : {};
+    const text = (data, isError = false) => ok({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data, isError });
+    const fromRes = async res => { const d = await res.json(); return text(d, !res.ok); };
+    if (limited) return fromRes(limited);
+    if (tool === "list_project") {
+      const user = await agentUser(req, env, false);
+      if (user instanceof Response) return fromRes(user);
+      return fromRes(await agentList(env, ctx, url.origin, args, user, ip, now));
+    }
+    if (tool === "check_repo") {
+      const ref = repoRef("https://github.com/" + String(args.repo || "").trim().replace(/^https?:\/\//, "").replace(/^(www\.)?github\.com\//, ""));
+      if (!ref) return text({ error: "Pass a repository like owner/name or https://github.com/owner/name." }, true);
+      const row = await env.DB.prepare("SELECT * FROM repo_checks WHERE repo_key = ?1").bind(ref.key).first();
+      const listed = await listedSlug(env, ref.key), page = `${url.origin}/check/${ref.full}`;
+      const base = { repo: ref.full, page, listed_on_openyard: listed ? `${url.origin}/p/${listed}` : null };
+      if (row?.status === "done" && row.verdict) return text({ ...base, ...checkReport(row) });
+      return text({ ...base, status: row?.status || "none", note: row ? "The check is under way or did not finish; look again in a minute or two." : `Not checked yet. A person can ask for a free check at ${page}.` });
+    }
+    if (tool === "search_projects") {
+      const fold = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").toLowerCase();
+      const words = fold(args.query || "").split(/\s+/).filter(Boolean), limit = Math.min(Math.max(+args.limit || 10, 1), 25);
+      const hits = (await listProjects(env, now)).filter(p => { const hay = fold([p.name, en(p.tagline), vi(p.tagline), en(p.description), ...(p.tags || []), ...p.kinds].join(" ")); return words.every(w => hay.includes(w)); });
+      return text({ total: hits.length, projects: hits.slice(0, limit).map(p => ({ name: p.name, tagline: en(p.tagline), url: p.url, page: `${url.origin}/p/${p.slug}`, ...(p.repo ? { repo: p.repo } : {}),
+        type: p.type, kinds: p.kinds, tags: p.tags, ...(p.stats ? { stars: p.stats.stars } : {}), ...(p.vet ? { code_check: p.vet.verdict } : {}) })) });
+    }
+    return err(-32602, `No tool ${clip(tool, 60)}.`);
+  };
+  const out = Array.isArray(b) ? (await Promise.all(b.map(answer))).filter(Boolean) : await answer(b);
+  if (!out || (Array.isArray(out) && !out.length)) return new Response(null, { status: 202 });
+  return json(out, 200, { "Cache-Control": "no-store" });
+}
+
+// Personal tokens: made and revoked from /settings with the session cookie (never with a token).
+async function apiTokens(req, env, url, id) {
+  if (!fromUs(req, url)) return fail("Bad origin.", 403);
+  const user = await currentUser(req, env), now = Date.now();
+  if (!user) return fail("Sign in first.", 401);
+  if (req.method === "DELETE") {
+    const r = await env.DB.prepare("DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2 RETURNING id").bind(id, user.id).first();
+    return r ? json({ revoked: id }) : fail("No such token.", 404);
+  }
+  if (user.banned) return fail("Not allowed.", 403);
+  if (!(req.headers.get("Content-Type") || "").startsWith("application/json")) return fail("Send JSON.", 415);
+  let b; try { b = await req.json(); } catch { return fail("Send JSON."); }
+  const name = String(b?.name ?? "").replace(/[\u0000-\u001f]/g, "").trim();
+  if (!name || name.length > 40) return fail("Give the token a name of at most 40 characters.");
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?1").bind(user.id).first();
+  if (n >= TOKENS_PER_USER) return fail("You have ten tokens. Revoke one first.", 429);
+  const tok = `oy_${randomToken(30)}`;
+  const r = await env.DB.prepare("INSERT INTO api_tokens (user_id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id").bind(user.id, name, await sha256(tok), now).first();
+  return json({ id: r.id, name, token: tok, created_at: now }, 201, { "Cache-Control": "no-store" });
 }
 
 async function refreshOne(env, slug, ref, now) {
@@ -475,6 +708,7 @@ async function refreshStats(env, now = Date.now()) {
   await env.DB.prepare("DELETE FROM submits WHERE created_at < ?1").bind(now - 2 * DAY).run();
   await env.DB.prepare("DELETE FROM view_seen WHERE created_at < ?1").bind(now - 2 * DAY).run();
   await env.DB.prepare("DELETE FROM hits WHERE created_at < ?1").bind(now - 2 * DAY).run();
+  await env.DB.prepare("DELETE FROM drafts WHERE expires_at < ?1").bind(now).run();
 }
 
 // Comments: anyone can read; signed-in GitHub users can post and remove their own.
@@ -598,6 +832,7 @@ async function me(req, env, path, ctx) {
       env.DB.prepare(`UPDATE users SET login = 'deleted-' || id, name = NULL, avatar = NULL, bio = NULL, email = NULL, email_ok = 0, email_ok_at = ?2,
         interests = '[]', onboarded_at = NULL, deleted_at = ?2 WHERE id = ?1`).bind(user.id, now),
       env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
+      env.DB.prepare("DELETE FROM api_tokens WHERE user_id = ?1").bind(user.id),
     ]);
     return json({ deleted: true }, 200, { ...priv, "Set-Cookie": "oy_s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure" });
   }
@@ -979,6 +1214,16 @@ const worker = {
         return githubLookup(req, env, ctx, url, ref);
       }
       if (path === "/api/submit" && req.method === "POST") return submit(req, env, ctx);
+      // AI agents (/agents.md)
+      if (path === "/api/agent/projects" && req.method === "POST") return agentProjects(req, env, ctx, url);
+      let am = /^\/api\/agent\/projects\/([a-z0-9-]+)$/.exec(path);
+      if (am && req.method === "PUT") return agentUpdate(req, env, ctx, url, am[1]);
+      if ((am = /^\/api\/drafts\/([^/]+)\/(publish|discard)$/.exec(path)) && req.method === "POST") return DRAFT_RE.test(am[1]) ? draftAction(req, env, ctx, url, am[1], am[2]) : fail(DRAFT_GONE, 410);
+      if (path === "/api/tokens" && req.method === "POST") return apiTokens(req, env, url);
+      if ((am = /^\/api\/tokens\/(\d+)$/.exec(path)) && req.method === "DELETE") return apiTokens(req, env, url, +am[1]);
+      if ((am = /^\/claim\/(d_[^/]+)$/.exec(path)) && (req.method === "GET" || req.method === "HEAD")) return claimDraft(req, env, am[1], now);
+      if (path === "/agents.md") return new Response(agentsMd(url.origin), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "public, max-age=600" } });
+      if (path === "/mcp") return mcp(req, env, ctx, url);
       if (path === "/ph.js") return clientScript(env);
       if (path.startsWith(RELAY + "/")) return relay(req, env, path);
       if (path.startsWith("/auth/email")) { const r = await emailSignin(req, env, url, ctx); if (r) return r; }
@@ -1095,7 +1340,8 @@ const worker = {
         if (!user) return Response.redirect(`${url.origin}/signin?return=${encodeURIComponent(path + url.search)}`, 302);
         if (path === "/welcome") return new Response(welcomePage({ user, site: SITE, back: url.searchParams.get("return") || "/" }), { headers: PRIVATE });
         const { results } = await env.DB.prepare("SELECT * FROM projects WHERE hidden = 0 ORDER BY created_at DESC").all();
-        return new Response(settingsPage({ user, site: SITE, mine: results.filter(r => owns(user, r)).map(r => toApi(r, now)) }), { headers: PRIVATE });
+        const { results: tokens } = await env.DB.prepare("SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC").bind(user.id).all();
+        return new Response(settingsPage({ user, site: SITE, mine: results.filter(r => owns(user, r)).map(r => toApi(r, now)), tokens }), { headers: PRIVATE });
       }
       if (path === "/unsubscribe" && (req.method === "GET" || req.method === "POST")) return mail.unsubscribe(req, env, url, SITE);
       if (path === "/privacy") return new Response(privacyPage({ site: SITE }), { headers: HTML });
@@ -1116,6 +1362,7 @@ const worker = {
           WHERE c.user_id = ?1 AND c.deleted = 0 AND p.hidden = 0 ORDER BY c.created_at DESC LIMIT 8`).bind(person.id).all()).results : [];
         return new Response(profilePage({ login: person ? person.login : made[0].maintainers.find(x => x.toLowerCase() === m[1].toLowerCase()), person, made, talk, site: SITE, now }), { headers: HTML });
       }
+      if (path === "/agents" || path === "/agents/") return new Response(agentsPage({ site: SITE }), { headers: HTML });
       if ((m = /^\/([a-z-]+)\/?$/.exec(path)) && (CAT[m[1]] || m[1] === "about" || m[1] === "community")) {
         const all = await listProjects(env, now), args = { all, site: SITE, slug: m[1], pulse: CAT[m[1]] ? await pulse(env, now) : null };
         return new Response(m[1] === "about" ? aboutPage(args) : m[1] === "community" ? communityPage(args) : listPage(args), { headers: HTML });

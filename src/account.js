@@ -108,13 +108,66 @@ export function welcomePage({ user, site, back }) {
   return page({ title: "Welcome to OpenYard", desc: "Set up your OpenYard account.", path: "/welcome", color: "#8b7cff", site, noindex: true, body: `<div class="col">${body}</div>`, css: ACC_CSS, extra: ACC_JS, jsonld: [] });
 }
 
-export function settingsPage({ user, site, mine }) {
+// Personal tokens for AI agents (/agents): make one (shown once), see when each was last used, revoke.
+const day = ms => ms ? new Date(ms).toISOString().slice(0, 10) : null;
+const tokenRow = k => `<div class="it tok" data-id="${+k.id}"><div><b>${esc(k.name)}</b><small>${t(`Made ${day(k.created_at)}`, `Tạo ${day(k.created_at)}`)} · ${k.last_used_at ? t(`last used ${day(k.last_used_at)}`, `dùng lần cuối ${day(k.last_used_at)}`) : t("never used", "chưa dùng")}</small></div><div class="row2"><button class="btn sm line" type="button" data-revoke>${t("Revoke", "Thu hồi")}</button></div></div>`;
+const tokensBox = (tokens = []) => `<div class="box reveal" id="tokens"><h2>${t("Tokens for AI agents", "Token cho AI agent")}</h2>
+    <p>${t("A token lets your AI agent publish and update your projects as you, without this browser.", "Token cho phép AI agent đăng và cập nhật dự án dưới tên bạn, không cần trình duyệt này.")} <a href="/agents" style="text-decoration:underline">${t("How it works", "Cách hoạt động")}</a></p>
+    <form class="tokf" id="tokf"><label class="sr" for="tokn">${t("Token name", "Tên token")}</label><input id="tokn" maxlength="40" autocomplete="off" placeholder="Claude Code on my laptop" data-vi-placeholder="Claude Code trên laptop"><button class="btn dark sm" type="submit">${t("Make a token", "Tạo token")}</button></form>
+    <p class="msg fine" role="status" style="margin:8px 0 0"></p>
+    <div class="newtok" hidden><b>${t("Copy it now. You will not see it again.", "Chép ngay. Bạn sẽ không thấy lại token này.")}</b><div class="snip"><code></code><button class="btn sm line" type="button" data-copytok>${t("Copy", "Chép")}</button></div>
+      <small>${t("Give it to your agent as OPENYARD_TOKEN. Keep it like a password.", "Đưa cho agent dưới dạng OPENYARD_TOKEN. Giữ như mật khẩu.")}</small></div>
+    <div class="mine toks">${tokens.map(tokenRow).join("")}</div>
+    <p class="fine none" ${tokens.length ? "hidden" : ""}>${t("No tokens yet.", "Chưa có token nào.")}</p>
+  </div>`;
+const TOK_JS = `<script>
+(() => {
+  const box = document.getElementById("tokens"); if (!box) return;
+  const T = (e, v) => document.documentElement.lang === "vi" ? v : e;
+  const f = box.querySelector("#tokf"), msg = box.querySelector(".msg"), list = box.querySelector(".toks"), shown = box.querySelector(".newtok"), none = box.querySelector(".none");
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const call = (url, opts) => fetch(url, { credentials: "same-origin", ...opts }).then(async r => { const d = await r.json(); if (!r.ok) throw new Error(document.documentElement.lang === "vi" && d.error_vi || d.error); return d; });
+  const revoke = row => row.querySelector("[data-revoke]").addEventListener("click", async e => {
+    const b = e.currentTarget;
+    if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = T("Click again to revoke", "Bấm lần nữa để thu hồi"); return; }
+    b.disabled = true;
+    try { await call("/api/tokens/" + row.dataset.id, { method: "DELETE" }); row.remove(); none.hidden = !!list.children.length; }
+    catch (x) { msg.textContent = x.message; b.disabled = false; }
+  });
+  list.querySelectorAll(".tok").forEach(revoke);
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const input = f.querySelector("input"), b = f.querySelector("button"), name = input.value.trim();
+    if (!name) { msg.textContent = T("Give it a name, such as the agent and computer it is for.", "Đặt tên cho token, ví dụ agent và máy dùng nó."); input.focus(); return; }
+    b.disabled = true; msg.textContent = "";
+    try {
+      const d = await call("/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      shown.querySelector("code").textContent = d.token; shown.hidden = false; input.value = "";
+      const today = new Date(d.created_at).toISOString().slice(0, 10);
+      list.insertAdjacentHTML("afterbegin", '<div class="it tok" data-id="' + d.id + '"><div><b>' + esc(d.name) + "</b><small>" + T("Made ", "Tạo ") + today + " · " + T("never used", "chưa dùng") + '</small></div><div class="row2"><button class="btn sm line" type="button" data-revoke>' + T("Revoke", "Thu hồi") + "</button></div></div>");
+      revoke(list.firstElementChild); none.hidden = true;
+    } catch (x) { msg.textContent = x.message; } finally { b.disabled = false; }
+  });
+  shown.querySelector("[data-copytok]").addEventListener("click", async e => { try { await navigator.clipboard.writeText(shown.querySelector("code").textContent); e.currentTarget.textContent = T("Copied", "Đã chép"); } catch (x) {} });
+})();
+</script>`;
+const TOK_CSS = `
+.tokf{display:flex;gap:8px}.tokf input{flex:1;min-width:0;height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line2);background:var(--bg);color:var(--ink);font:15px Inter,system-ui,sans-serif;outline:0}
+.tokf input:focus{border-color:#8b7cff;box-shadow:0 0 0 4px rgba(139,124,255,.16)}@media (max-width:520px){.tokf{flex-direction:column}}
+.newtok{margin-top:14px;padding:14px 16px;border-radius:14px;border:1px solid color-mix(in srgb,#10b981 45%,var(--line2));background:color-mix(in srgb,#10b981 8%,transparent)}
+.newtok b{display:block;font-size:14.5px}.newtok small{display:block;margin-top:8px;color:var(--muted);font-size:13px}
+.snip{display:flex;gap:8px;align-items:center;margin-top:8px}.snip code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--line2);font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+.toks{margin-top:14px}.toks:empty{display:none}.toks .it small{display:block}
+`;
+
+export function settingsPage({ user, site, mine, tokens = [] }) {
   const body = `${hero(t("Settings", "Cài đặt"), t("Your account", "Tài khoản của bạn"), user.provider === "email" ? t(`Signed in with ${user.email}.`, `Đăng nhập bằng ${user.email}.`) : t("Your name, picture and bio come from GitHub. Change them there and sign in again to update them here.", "Tên, ảnh và giới thiệu lấy từ GitHub. Đổi ở GitHub rồi đăng nhập lại để cập nhật ở đây."))}
 <div class="wrap acc">
   <div class="box reveal"><div class="me-row"><img src="${esc(user.avatar || `https://github.com/${user.login}.png`)}" alt=""><div><b>${esc(user.name || user.login)}</b><span>@${esc(user.login)}</span></div><a class="btn sm line" style="margin-left:auto" href="/@${esc(user.login)}">${t("View profile", "Xem hồ sơ")}</a></div></div>
   <div class="box reveal"><h2>${t("Your projects", "Dự án của bạn")}</h2><p>${t("Ones you submitted while signed in, or that list you as the maker.", "Những dự án bạn gửi khi đã đăng nhập, hoặc ghi bạn là người làm.")}</p>
     ${mine.length ? `<div class="mine">${mine.map(p => `<div class="it"><div><a href="/p/${esc(p.slug)}"><b>${esc(p.name)}</b></a><small>${t(en(p.tagline), vi(p.tagline))}</small></div><div class="row2"><a class="btn sm line" href="/submit?edit=${esc(p.slug)}">${t("Edit", "Sửa")}</a></div></div>`).join("")}</div>`
       : `<a class="btn line" href="/submit">${t("Submit your first project", "Gửi dự án đầu tiên")} ${ARROW}</a>`}</div>
+  ${tokensBox(tokens)}
   <form id="acc">
     ${idBox(user, false)}
     <div class="box reveal"><h2>${t("Email", "Email")}</h2><p>${t("Nothing is sent unless this is on.", "Không gửi gì nếu chưa bật.")}</p>${emailBox(user)}</div>
@@ -127,7 +180,7 @@ export function settingsPage({ user, site, mine }) {
     <div class="acts" style="margin-top:0"><input id="delc" autocomplete="off" spellcheck="false" placeholder="${esc(user.login)}"><button class="btn red" type="submit" disabled>${t("Delete account", "Xoá tài khoản")}</button><span class="msg" role="status"></span></div>
   </form>
 </div>`;
-  return page({ title: "Settings · OpenYard", desc: "Your OpenYard account.", path: "/settings", color: "#8b7cff", site, noindex: true, body: `<div class="col">${body}</div>`, css: ACC_CSS, extra: ACC_JS, jsonld: [] });
+  return page({ title: "Settings · OpenYard", desc: "Your OpenYard account.", path: "/settings", color: "#8b7cff", site, noindex: true, body: `<div class="col">${body}</div>`, css: ACC_CSS + TOK_CSS, extra: ACC_JS + TOK_JS, jsonld: [] });
 }
 
 const joined = ms => { const d = new Date(ms); return [d.toLocaleDateString("en-US", { month: "long", year: "numeric" }), `tháng ${d.getUTCMonth() + 1}/${d.getUTCFullYear()}`]; };
