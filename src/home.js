@@ -43,6 +43,12 @@ const HOME_CSS = `
 .cbox .go{display:inline-flex;align-items:center;gap:6px;margin-top:12px;font-size:13.5px;font-weight:500;color:var(--muted)}.cbox .go:hover{color:var(--ink)}.cbox .go .ar,.morel .ar,.hello .more .ar{width:15px;height:15px;flex:none}
 .bbox .cats{margin:8px 0 0}.bbox .cats a{height:32px;font-size:13px;padding:0 12px}
 .bbox .tgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.bbox .tgs a{font-size:12.5px;color:var(--muted);padding:3px 9px;border-radius:8px;background:var(--bg2)}.bbox .tgs a:hover{color:var(--ink)}
+.tbox ol{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.tbox li a{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:14px}.tbox li a:hover b{text-decoration:underline}
+.tbox .md{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;font-size:12px;font-weight:700;color:#fff;background:var(--m)}
+.tbox b{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbox .go{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13.5px;font-weight:500;color:var(--muted)}.tbox .go:hover{color:var(--ink)}.tbox .go .ar{width:15px;height:15px;flex:none}
+.morel{gap:22px;flex-wrap:wrap}
 @media (max-width:640px){.hello{padding:24px 20px;margin-top:18px}.plist a{grid-template-columns:40px minmax(0,1fr) auto;padding:12px 14px;gap:12px}.plist .rk{display:none}.plist .st{flex-direction:column;align-items:flex-end;gap:3px}.plist .lg img,.plist .lg .ini{width:40px;height:40px;border-radius:11px}}
 `;
 
@@ -60,7 +66,8 @@ function projectRow(p, i, now, numbered) {
 }
 
 /** "/": `all` in trending order, `pulse` from the Worker, `talk` the discussion list (newest activity first). */
-export function homePage({ all, site, pulse, talk, now = Date.now() }) {
+/** `top`: the latest frozen week ({ week, ranks }) or null. */
+export function homePage({ all, site, pulse, talk, now = Date.now(), top = null }) {
   const people = [...members(all, pulse).values()];
   const newest = [...all].map((p, i) => [p, i]).sort((a, b) => b[0].added.localeCompare(a[0].added) || a[1] - b[1]).map(([p]) => p);
   const tags = tagCounts(all).filter(([x]) => tagPages(all).includes(x)).slice(0, 12);
@@ -71,6 +78,11 @@ export function homePage({ all, site, pulse, talk, now = Date.now() }) {
     <a class="stack" href="/community">${people.slice(0, 10).map(f => `<img src="${esc(f.src)}" alt="" title="${esc(f.label)}" loading="lazy">`).join("")}</a>
     <dl><div><dt>${people.length}</dt><dd>${t("members", "thành viên")}</dd></div><div><dt>${+pulse.talk || 0}</dt><dd>${t("comments this week", "bình luận tuần này")}</dd></div><div><dt>${+pulse.likes || 0}</dt><dd>${t("likes this week", "lượt thích tuần này")}</dd></div></dl>
     <a class="go" href="/community">${t("Meet the people", "Gặp mọi người")} ${ARROW}</a></div>`;
+  const MEDAL = ["#f5b301", "#94a3b8", "#cd7f4a"], visible = new Set(all.map(p => p.slug));
+  const winners = top ? top.ranks.slice(0, 3).filter(r => visible.has(r.slug)) : [];
+  const weekly = winners.length ? `<div class="box tbox reveal"><span class="eyebrow">${t(`Top of ${top.week}`, `Top tuần ${top.week}`)}</span>
+    <ol>${winners.map(r => `<li><a href="/p/${esc(r.slug)}?ref=top"><span class="md" style="--m:${MEDAL[r.rank - 1]}">${r.rank}</span><b>${esc(r.name)}</b></a></li>`).join("")}</ol>
+    <a class="go" href="/top/${esc(top.week)}">${t("See the whole week", "Xem cả tuần")} ${ARROW}</a></div>` : "";
   const browse = `<div class="box bbox reveal"><span class="eyebrow">${t("Browse", "Khám phá")}</span>
     <div class="cats">${CATS.map(c => `<a href="/${c.slug}">${t(...c.name)}<small>${all.filter(c.test).length}</small></a>`).join("")}</div>
     ${tags.length ? `<div class="tgs">${tags.map(([x]) => `<a href="/tags/${esc(x)}">#${esc(x)}</a>`).join("")}</div>` : ""}</div>
@@ -93,14 +105,14 @@ export function homePage({ all, site, pulse, talk, now = Date.now() }) {
     <div>
       <div class="htabs reveal" role="tablist" aria-label="Home feed" data-vi-aria-label="Bảng tin">${tab("trending", '<path d="m22 7-8.5 8.5-5-5L2 17"/><path d="M16 7h6v6"/>', ["Trending", "Đang lên"], true)}${tab("new", I.star, ["New", "Mới"], false)}${tab("talk", I.talk, ["Discussions", "Thảo luận"], false)}</div>
       <div class="hpanel" id="panel-trending" role="tabpanel" aria-labelledby="tab-trending">${list(all, true)}
-        <div class="morel"><a href="/projects">${t(`All ${all.length} projects`, `Xem cả ${all.length} dự án`)} ${ARROW}</a></div></div>
+        <div class="morel"><a href="/projects">${t(`All ${all.length} projects`, `Xem cả ${all.length} dự án`)} ${ARROW}</a><a href="/top">${t("This week's top 10", "Top 10 tuần này")} ${ARROW}</a></div></div>
       <div class="hpanel" id="panel-new" role="tabpanel" aria-labelledby="tab-new" hidden>${list(newest, false)}
         <div class="morel"><a href="/projects">${t(`All ${all.length} projects`, `Xem cả ${all.length} dự án`)} ${ARROW}</a></div></div>
       <div class="hpanel" id="panel-talk" role="tabpanel" aria-labelledby="tab-talk" hidden>
         ${talk.length ? `<ul class="tl2 reveal">${talk.slice(0, 12).map(x => topicRow(x, now)).join("")}</ul>` : `<div class="tl2 empty2">${t("Nothing here yet. Start the first topic.", "Chưa có gì ở đây. Mở chủ đề đầu tiên đi.")}</div>`}
         <div class="morel"><a href="/discuss">${t("All discussions", "Tất cả thảo luận")} ${ARROW}</a></div></div>
     </div>
-    ${rail(pulse, now, { top: community, bottom: browse })}
+    ${rail(pulse, now, { top: weekly + community, bottom: browse })}
   </div>
 </div>`;
 

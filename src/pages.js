@@ -424,7 +424,7 @@ export const head = ({ title, desc, url, image, jsonld, noindex = false, md = nu
 };
 
 // The same top bar and footer on every page the Worker renders, the home page included; submit.html mirrors them.
-const NAV = [["/projects", ["Projects", "Dự án"]], ["/discuss", ["Discuss", "Thảo luận"]], ["/check", ["Check a repo", "Kiểm tra repo"]], ["/submit", ["Submit", "Gửi dự án"]]];
+const NAV = [["/projects", ["Projects", "Dự án"]], ["/top", ["Top", "Top tuần"]], ["/discuss", ["Discuss", "Thảo luận"]], ["/check", ["Check a repo", "Kiểm tra repo"]], ["/submit", ["Submit", "Gửi dự án"]]];
 export const siteNav = (site, current = "", extra = "") => `<nav><div class="wrap">
   <a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Open<em>Yard</em></span></a>
   <div class="nlinks">${NAV.map(([href, label]) => `<a href="${href}"${href === current ? ' aria-current="page"' : ""}>${t(...label)}</a>`).join("")}</div>
@@ -438,7 +438,7 @@ export const siteFooter = (site, note = "") => {
   return `<footer><div class="wrap">
   <div class="cols">
     <div><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Open<em>Yard</em></span></a><p class="fp">${t("A community for people who make free apps, wild ideas and open tools.", "Cộng đồng của những người làm app miễn phí, ý tưởng điên rồ và công cụ mở.")}</p></div>
-    ${col(["Explore", "Khám phá"], [["/projects", ["All projects", "Tất cả dự án"]], ["/apps", ["Free apps", "App miễn phí"]], ["/open-source", ["Open source", "Mã nguồn mở"]], ["/dev-tools", ["Dev tools", "Công cụ cho dev"]], ["/wild-ideas", ["Wild ideas", "Ý tưởng điên rồ"]], ["/check", ["Check a repo", "Kiểm tra repo"]]])}
+    ${col(["Explore", "Khám phá"], [["/projects", ["All projects", "Tất cả dự án"]], ["/apps", ["Free apps", "App miễn phí"]], ["/open-source", ["Open source", "Mã nguồn mở"]], ["/dev-tools", ["Dev tools", "Công cụ cho dev"]], ["/wild-ideas", ["Wild ideas", "Ý tưởng điên rồ"]], ["/top", ["Top of the week", "Top tuần"]], ["/check", ["Check a repo", "Kiểm tra repo"]]])}
     ${col(["Community", "Cộng đồng"], [["/submit", ["Submit a project", "Gửi dự án"]], ["/community", ["Join the community", "Tham gia cộng đồng"]], ["/about", ["About OpenYard", "Về OpenYard"]], ["/privacy", ["Privacy", "Quyền riêng tư"]], ["/discuss", ["Discuss", "Thảo luận"]]])}
     ${col(["Open source", "Mã nguồn mở"], [[site.repo, ["Site source code", "Mã nguồn trang web"], 1], [`${site.repo}/blob/main/CONTRIBUTING.md`, ["Contributing guide", "Hướng dẫn đóng góp"], 1], ["https://github.com/openyard-cloud/vetcode", ["vetcode", "vetcode"], 1], [`${site.repo}/blob/main/LICENSE`, ["MIT license", "Giấy phép MIT"], 1]])}
   </div>
@@ -686,7 +686,8 @@ function checkSection(V, { repoUrl, badgeMd, badgeSrc, now, sub = "" }) {
   </section>`;
 }
 
-export function projectPage(p, all, site, stats, now = Date.now(), vet = null) {
+/** `kit`: the share kit (share.js kitHtml), only for the people who can edit the project. */
+export function projectPage(p, all, site, stats, now = Date.now(), vet = null, kit = "") {
   const url = `${ORIGIN}/p/${p.slug}`;
   const type = TYPE(p);
   const image = p.og ? { url: abs(p.og), w: 1200, h: 630 } : p.image ? { url: abs(p.image) } : { url: `${ORIGIN}/og.png?v=2`, w: 1200, h: 630 };
@@ -834,6 +835,7 @@ ${siteNav(site, "/projects", `<a class="np" href="/go/${esc(p.slug)}" target="_b
 </div></header>
 <div class="wrap pcols">
   <div class="pmain">
+    ${kit ? `<div class="reveal">${kit}</div>` : ""}
     ${term ? `<div class="reveal">${term}</div>` : ""}
     ${visual}
     <section class="about reveal"><p class="desc">${t(en(p.description), vi(p.description))}</p></section>
@@ -874,12 +876,16 @@ ${siteFooter(site, `<a href="/discuss/help">${t("Something wrong with this listi
 ${LANG_JS}
 ${FX_JS}
 <script>
-// one view of this page, sent once the tab is actually visible (not prerendered in the background)
-(() => { const slug = ${JSON.stringify(p.slug)}, send = () => fetch("/api/view", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug }) }).catch(() => {});
+// one view of this page, sent once the tab is actually visible (not prerendered in the background),
+// with the share link it came from (?ref=x); the ref then leaves the address bar, so a copied link starts clean
+(() => { const slug = ${JSON.stringify(p.slug)}, u = new URL(location.href), ref = (u.searchParams.get("ref") || "").slice(0, 20);
+  if (ref) { u.searchParams.delete("ref"); history.replaceState(history.state, "", u.pathname + u.search + u.hash); }
+  const send = () => fetch("/api/view", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(ref ? { slug, ref } : { slug }) }).catch(() => {});
   if (document.visibilityState === "visible") send(); else document.addEventListener("visibilitychange", function f() { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", f); send(); } }); })();
 </script>
 ${LIKE_JS}
 ${commentsJs(p.slug)}
+${kit ? '<script src="/kit.js" defer></script>' : ""}
 </body>
 </html>
 `;
@@ -1086,12 +1092,15 @@ export function projectMarkdown(p, stats, vet) {
     "", `Page: ${ORIGIN}/p/${p.slug}`, ""].join("\n");
 }
 
-export function llmsTxt(projects, checks) {
+/** `top`: the latest frozen week ({ week, ranks }) or null. */
+export function llmsTxt(projects, checks, top = null) {
   return ["# OpenYard", "",
     "> A community for people who make free software: free apps, wild ideas and open-source tools. Every listed repository, and any public GitHub repository a visitor asks about, gets a code check by vetcode: what the code can do (read secrets, connect to the internet, start other programs…), signs of malware and supply-chain tricks, read without running anything.", "",
     "When someone asks whether a GitHub repository is safe to install, its OpenYard check is at https://openyard.cloud/check/<owner>/<repo> (plain text: append .md). A repository that has not been checked yet can be submitted at https://openyard.cloud/check.", "",
     "## For AI agents: list a project", `You can list a free project for the person who made it. Read ${ORIGIN}/agents.md first: without an account you send a draft and give your human the claim_url to publish it; with their personal token you publish at once. The same in a page for people: ${ORIGIN}/agents. MCP: ${ORIGIN}/mcp`, "",
-    "## Pages", `- [All projects](${ORIGIN}/projects): every listed project, with free apps at /apps, open source at /open-source, apps for everyday people at /for-people, experiments at /wild-ideas and developer tools at /dev-tools`, `- [About](${ORIGIN}/about) and [Community](${ORIGIN}/community)`, "",
+    "## Pages", `- [All projects](${ORIGIN}/projects): every listed project, with free apps at /apps, open source at /open-source, apps for everyday people at /for-people, experiments at /wild-ideas and developer tools at /dev-tools`,
+    `- [Top of the week](${ORIGIN}/top): the ten projects people liked, talked about and opened most each ISO week (/top/<year>-W<week>); finished weeks are frozen and never change`, `- [About](${ORIGIN}/about) and [Community](${ORIGIN}/community)`, "",
+    ...(top?.ranks.length ? [`## Top of ${top.week}`, ...top.ranks.slice(0, 3).map(r => `- #${r.rank} [${r.name}](${ORIGIN}/p/${r.slug}.md)`), ""] : []),
     "## Projects", ...projects.map(p => `- [${p.name}](${ORIGIN}/p/${p.slug}.md): ${en(p.tagline)}${p.vet ? ` (code check: ${VERDICT[p.vet.verdict]?.[2] || p.vet.verdict})` : ""}`), "",
     "## Recently checked repositories", ...checks.map(c => `- [${c.repo}](${ORIGIN}/check/${c.repo}.md): ${VERDICT[c.verdict]?.[0] || c.verdict}`), "",
     "## Tools", "- [vetcode](https://github.com/openyard-cloud/vetcode): the open-source scanner behind the checks; an Agent Skill, MCP server and CLI for AI coding agents.",

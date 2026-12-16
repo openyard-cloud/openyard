@@ -5,6 +5,8 @@
 //   node scripts/og.mjs --auto  what the site says needs one (new or edited projects, new
 //                               topics), sent straight back to it. The og workflow runs this,
 //                               woken by the site; needs VET_TOKEN (the scanner's token).
+//                               Frozen weeks of the weekly top get theirs too: the podium.
+//   node scripts/og.mjs --top   the card for /top pages without their own yet, to public/og/top.png
 import { writeFileSync, readFileSync, mkdirSync, existsSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -88,6 +90,40 @@ h1{margin-top:34px;font-size:${tp.title.length > 70 ? 56 : tp.title.length > 40 
   <div class="f"><img src="${file(join(ROOT, "public", "favicon.svg"))}"><b>Open<em>Yard</em></b><span>openyard.cloud/discuss</span></div>
 </div></body></html>`;
 
+// A week of the weekly top: its podium, or (no ranks) the card every week page starts with.
+const MEDAL = ["#f5b301", "#94a3b8", "#cd7f4a"];
+const weekHtml = w => `<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:1200px;height:630px;overflow:hidden;background:#0a0a0c;color:#f4f4f5;font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.bg{position:absolute;inset:0;background:radial-gradient(700px 460px at 10% 0%,#f5b30166,transparent 70%),radial-gradient(620px 420px at 100% 100%,#b67cff44,transparent 70%)}
+.w{position:absolute;inset:64px 72px 60px;display:flex;flex-direction:column}
+.k{align-self:flex-start;display:inline-flex;align-items:center;gap:12px;font-size:24px;font-weight:600;padding:8px 20px;border-radius:999px;border:1.5px solid rgba(255,255,255,.22);color:#e4e4e7}
+.k i{width:14px;height:14px;border-radius:50%;background:#f5b301}
+h1{margin-top:22px;font-size:${w.ranks?.length ? 64 : 92}px;font-weight:700;letter-spacing:-.045em;line-height:1}
+.sub{margin-top:18px;font-size:30px;color:#c9c9d1;letter-spacing:-.01em;max-width:900px;line-height:1.3}
+.pod{display:flex;gap:18px;margin-top:34px;align-items:flex-end}
+.pod>div{flex:1;min-width:0;display:flex;align-items:center;gap:16px;padding:20px;border-radius:26px;background:rgba(255,255,255,.06);border:1.5px solid rgba(255,255,255,.12)}
+.pod .r1{padding:28px 20px;border-color:#f5b30188;background:rgba(245,179,1,.1)}
+.m{flex:none;display:grid;place-items:center;width:52px;height:52px;border-radius:50%;font-size:24px;font-weight:700;color:#fff}
+.pod img,.pod .ini{flex:none;width:64px;height:64px;border-radius:18px;background:#fff;object-fit:contain;padding:6px}.pod img.full{object-fit:cover;padding:0}
+.pod .ini{display:grid;place-items:center;color:#fff;font-weight:700;font-size:24px;padding:0}
+.pod b{font-size:28px;font-weight:700;letter-spacing:-.03em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.f{margin-top:auto;display:flex;align-items:center;gap:12px;font-size:24px;font-weight:600;letter-spacing:-.02em}
+.f img{width:34px;height:34px}.f em{font-style:normal;background:linear-gradient(100deg,#7c9cff,#b67cff 35%,#ff7eb0 70%,#ffc56b);-webkit-background-clip:text;background-clip:text;color:transparent}
+.f span{color:#8b8b95;font-weight:500;font-size:21px;margin-left:8px}
+.deco{position:absolute;right:80px;bottom:0;display:flex;align-items:flex-end;gap:14px}
+.deco div{width:118px;border-radius:22px 22px 0 0;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.03));border:1.5px solid rgba(255,255,255,.14);border-bottom:0;display:flex;justify-content:center;padding-top:22px}
+.deco span{display:grid;place-items:center;width:64px;height:64px;border-radius:50%;font-size:30px;font-weight:700;color:#fff;box-shadow:0 14px 34px -10px currentColor}
+</style></head><body><div class="bg"></div>${w.ranks?.length ? "" : `<div class="deco"><div style="height:250px"><span style="background:${MEDAL[1]}">2</span></div><div style="height:340px"><span style="background:${MEDAL[0]}">1</span></div><div style="height:200px"><span style="background:${MEDAL[2]}">3</span></div></div>`}<div class="w">
+  <span class="k"><i></i>${w.week ? `Top of the week · ${esc(w.week)}` : "Top of the week · Top tuần"}</span>
+  <h1>${w.ranks?.length ? "The week's top 10" : "Top of the week"}</h1>
+  ${w.ranks?.length ? `<div class="pod">${w.ranks.map(r => `<div class="r${r.rank}"><span class="m" style="background:${MEDAL[r.rank - 1]}">${r.rank}</span>${r.logo ? `<img class="${r.logoStyle === "tile" ? "full" : ""}" src="${src(r.logo)}">` : `<span class="ini" style="background:${r.color || "#6d5bd0"}">${initials(r.name)}</span>`}<b>${esc(r.name)}</b></div>`).join("")}</div>`
+    : `<p class="sub" style="max-width:640px">The free projects people liked, talked about and opened most this week.</p>`}
+  <div class="f"><img src="${file(join(ROOT, "public", "favicon.svg"))}"><b>Open<em>Yard</em></b><span>openyard.cloud/top${w.week ? `/${esc(w.week)}` : ""}</span></div>
+</div></body></html>`;
+
 const tmp = mkdtempSync(join(tmpdir(), "openyard-og-"));
 const shoot = (name, page, png) => {
   const f = join(tmp, `${name}.html`);
@@ -100,14 +136,19 @@ if (AUTO) {
   const auth = { Authorization: `Bearer ${process.env.VET_TOKEN || ""}` };
   const r = await fetch(`${SITE}/api/og/queue`, { headers: auth });
   if (!r.ok) { console.error("queue", r.status, await r.text()); process.exit(1); }
-  const { projects, topics } = await r.json();
+  const { projects, topics, weeks = [] } = await r.json();
   const send = async (kind, id, png) => {
     const res = await fetch(`${SITE}/api/og/${kind}/${id}`, { method: "POST", headers: { ...auth, "Content-Type": "image/png" }, body: readFileSync(png) });
     console.log(kind, id, res.ok ? (await res.json()).og : `failed ${res.status} ${await res.text()}`);
   };
   for (const p of projects) { const png = join(tmp, `p-${p.slug}.png`); shoot(`p-${p.slug}`, html(p), png); await send("project", p.slug, png); }
   for (const tp of topics) { const png = join(tmp, `t-${tp.id}.png`); shoot(`t-${tp.id}`, topicHtml(tp), png); await send("topic", tp.id, png); }
-  if (!projects.length && !topics.length) console.log("nothing to render");
+  for (const w of weeks) { const png = join(tmp, `w-${w.week}.png`); shoot(`w-${w.week}`, weekHtml(w), png); await send("week", w.week, png); }
+  if (!projects.length && !topics.length && !weeks.length) console.log("nothing to render");
+} else if (process.argv.includes("--top")) {
+  mkdirSync(OUT, { recursive: true });
+  shoot("top", weekHtml({}), join(OUT, "top.png"));
+  console.log("public/og/top.png");
 } else {
   const only = process.argv.slice(2);
   const projects = (await (await fetch(API)).json()).projects.filter(p => !only.length || only.includes(p.slug));

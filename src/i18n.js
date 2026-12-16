@@ -7,7 +7,7 @@
 // versions name each other with hreflang (head() in pages.js).
 
 /** Pages that have a Vietnamese version: everything public and readable, not forms or APIs. */
-export const VI_OK = path => /^\/($|p\/[^/.]+\/?$|projects\/?$|apps\/?$|open-source\/?$|for-people\/?$|wild-ideas\/?$|dev-tools\/?$|tags\/[^/]+\/?$|about\/?$|community\/?$|privacy\/?$|discuss(\/(?!new)[^]*)?$|@[A-Za-z0-9-]+\/?$|check(\/[^]*)?$)/.test(path) && !/\.md$/.test(path);
+export const VI_OK = path => /^\/($|p\/[^/.]+\/?$|projects\/?$|apps\/?$|open-source\/?$|for-people\/?$|wild-ideas\/?$|dev-tools\/?$|tags\/[^/]+\/?$|about\/?$|community\/?$|privacy\/?$|discuss(\/(?!new)[^]*)?$|@[A-Za-z0-9-]+\/?$|check(\/[^]*)?$|top(\/\d{4}-W\d{2})?\/?$)/.test(path) && !/\.md$/.test(path);
 /** The Vietnamese address of an English path. */
 export const viPath = path => path === "/" ? "/vi/" : "/vi" + path;
 

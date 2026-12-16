@@ -15,11 +15,15 @@
 //   live      right after a submit: the page, the private edit link, what to add
 //   day3/day7 tips and numbers in a listing's first week
 //   likes     once a day, who liked your project
+//   milestone the first like, 10, 50 and 100 likes, a weekly top 10 or top 3 (with share buttons and
+//             a badge); sent once per project (the milestones table) and only when the day's budget
+//             has room to spare (low priority). The first comment rides on the comment email instead.
 // Makers are told through their account (if they turned email on) and through the address on the
 // submit form (projects.contact_email), once per address.
 // GET/POST /unsubscribe?t=<token>   turns email off; POST is the one-click (RFC 8058) form.
 import { ORIGIN, esc, en, vi, VERDICT } from "./pages.js";
 import { page } from "./hub.js";
+import { emailShare } from "./share.js";
 
 const DAY = 86400000;
 // how vetcode's ability labels read in an email: "the code started to …"
@@ -93,25 +97,33 @@ async function makers(env, slug, skip = null) {
 const who_ = u => u.contact ? `c:${u.contact}` : u.id; // the recipient part of a dedupe key
 const makerWhy = (u, name) => u.contact ? L(u, `You get this because you listed ${name} on OpenYard.`, `Bạn nhận email này vì đã đưa ${name} lên OpenYard.`)
   : L(u, "You get this because you made this project and turned on email.", "Bạn nhận email này vì bạn làm dự án này và đã bật nhận email.");
-async function enqueue(env, u, kind, dedupe, mail) {
-  await env.DB.prepare(`INSERT INTO outbox (dedupe, user_id, kind, subject, html, text, created_at, contact_slug) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (dedupe) DO NOTHING`)
-    .bind(dedupe, u.id, kind, mail.subject, mail.html, mail.text, Date.now(), u.contact || null).run();
+async function enqueue(env, u, kind, dedupe, mail, low = 0) {
+  await env.DB.prepare(`INSERT INTO outbox (dedupe, user_id, kind, subject, html, text, created_at, contact_slug, low) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (dedupe) DO NOTHING`)
+    .bind(dedupe, u.id, kind, mail.subject, mail.html, mail.text, Date.now(), u.contact || null, low ? 1 : 0).run();
 }
 
 // Part of the daily budget only sign-in emails may use, so a busy day of comments (or someone
 // posting many on purpose) cannot stop people from signing in. EMAIL_SIGNIN_RESERVE sets it.
 const signinReserve = env => Math.max(0, +env.EMAIL_SIGNIN_RESERVE || 25);
+// Mail that can wait (low: milestones) goes after everything else, and only while more than this
+// many sends are left in the day's budget, so a burst of milestones never uses up the room that a
+// reply, a comment or an edit link needs later that day. EMAIL_LOW_ROOM sets it.
+const lowRoom = env => Math.max(0, +env.EMAIL_LOW_ROOM || 20);
 /** Sends waiting messages, at most `max` now and never more than the daily budget less the sign-in reserve. */
 export async function drain(env, max = 10) {
   if (!ready(env)) return 0;
   const now = Date.now(), budget = +env.EMAIL_DAILY_LIMIT || 90;
   // sign-in emails are not counted here: they have their own share of the budget (signin())
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at > ?1 AND kind != 'signin'").bind(now - DAY).first();
-  const take = Math.min(max, budget - signinReserve(env) - n);
+  const left = budget - signinReserve(env) - n, take = Math.min(max, left);
   if (take <= 0) return 0;
+  const lowOk = left - lowRoom(env) > 0 ? 1 : 0;
+  // RETURNING does not keep the order, so the batch is sorted again below: normal mail first
   const { results } = await env.DB.prepare(`UPDATE outbox SET claimed_at = ?1, tries = tries + 1 WHERE id IN (
-      SELECT id FROM outbox WHERE sent_at IS NULL AND tries < 5 AND created_at > ?2 AND (claimed_at IS NULL OR claimed_at < ?3) ORDER BY id LIMIT ?4)
-    RETURNING id, dedupe, user_id, contact_slug, subject, html, text`).bind(now, now - 3 * DAY, now - 15 * 60000, take).all();
+      SELECT id FROM outbox WHERE sent_at IS NULL AND tries < 5 AND created_at > ?2 AND (claimed_at IS NULL OR claimed_at < ?3) AND (low = 0 OR ?5 = 1)
+      ORDER BY low, id LIMIT ?4)
+    RETURNING id, dedupe, user_id, contact_slug, subject, html, text, low`).bind(now, now - 3 * DAY, now - 15 * 60000, take, lowOk).all();
+  results.sort((a, b) => a.low - b.low || a.id - b.id);
   let sent = 0;
   for (const m of results) {
     const u = m.contact_slug ? await contact(env, m.contact_slug) : (await recipients(env, [m.user_id]))[0]; // consent may have changed since it was queued
@@ -156,20 +168,24 @@ export async function welcome(env, userId, picks) {
   await enqueue(env, u, "welcome", `welcome:${u.id}`, { subject: L(u, "Welcome to OpenYard", "Chào mừng tới OpenYard"), ...m });
 }
 
-/** A new comment: tell the person it answers, and the people who made the project. */
+/** A new comment: tell the person it answers, and the people who made the project. The first
+ * comment from someone other than its makers is a milestone, said in this same email. */
 export async function comment(env, { id, slug, parentId, body, author }) {
-  if (!ready(env)) return;
-  if (slug.startsWith("t-")) return topicReply(env, { id, slug, parentId, body, author });
-  const p = await env.DB.prepare("SELECT name FROM projects WHERE slug = ?1").bind(slug).first();
+  if (slug.startsWith("t-")) return ready(env) ? topicReply(env, { id, slug, parentId, body, author }) : undefined;
+  const p = await env.DB.prepare("SELECT slug, name, tagline, owner_id, maintainers FROM projects WHERE slug = ?1").bind(slug).first();
   if (!p) return;
+  const first = !isMaker(author, p) && await reach(env, slug, "comment1");
+  if (!ready(env)) return;
   const parent = parentId ? await env.DB.prepare("SELECT user_id FROM comments WHERE id = ?1").bind(parentId).first() : null;
   const replyTo = parent && parent.user_id !== author.id ? (await recipients(env, [parent.user_id]))[0] : null;
   const team = await makers(env, slug, author), list = replyTo ? [replyTo, ...team.filter(u => u.email.toLowerCase() !== replyTo.email.toLowerCase())] : team;
   const who = author.name || author.login, link = `${ORIGIN}/p/${slug}#comments`;
   for (const u of list) {
-    const reply = u === replyTo;
-    const title = reply ? L(u, `${who} replied to you on ${p.name}`, `${who} đã trả lời bạn trên ${p.name}`) : L(u, `${who} commented on ${p.name}`, `${who} đã bình luận về ${p.name}`);
-    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">@${esc(author.login)}:</p>${quote(body)}`, text: `@${author.login}:\n${clip(body, 600)}`,
+    const reply = u === replyTo, cheer = first && !reply;
+    const title = reply ? L(u, `${who} replied to you on ${p.name}`, `${who} đã trả lời bạn trên ${p.name}`)
+      : cheer ? L(u, `First comment on ${p.name}, from ${who}`, `Bình luận đầu tiên cho ${p.name}, từ ${who}`) : L(u, `${who} commented on ${p.name}`, `${who} đã bình luận về ${p.name}`);
+    const share = cheer ? emailShare(u, proj(p), { intro: L(u, "Someone took the time to write. A good moment to share it again", "Có người đã dành thời gian viết. Đây là lúc tốt để chia sẻ lần nữa") }) : null;
+    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">@${esc(author.login)}:</p>${quote(body)}${share ? share.html : ""}`, text: `@${author.login}:\n${clip(body, 600)}${share ? `\n\n${share.text}` : ""}`,
       button: [link, L(u, "Reply on OpenYard", "Trả lời trên OpenYard")],
       why: reply ? L(u, "You get this because you commented there and turned on email.", "Bạn nhận email này vì đã bình luận ở đó và bật nhận email.") : makerWhy(u, p.name) });
     await enqueue(env, u, reply ? "reply" : "comment", `${reply ? "reply" : "comment"}:${id}:${who_(u)}`, { subject: title, ...m });
@@ -299,11 +315,13 @@ export async function live(env, slug, editPath) {
     ].filter(Boolean);
     const edit = u.contact && editPath ? `${ORIGIN}${editPath}` : u.contact ? null : `${ORIGIN}/settings`;
     const title = L(u, `${p.name} is live on OpenYard`, `${p.name} đã có mặt trên OpenYard`);
+    const share = emailShare(u, proj(p), { intro: L(u, "Tell people it is live", "Báo cho mọi người biết") });
     const m = layout(u, { pre: L(u, "Your page, your edit link, and what to add next.", "Trang dự án, link sửa, và nên thêm gì tiếp."), title,
       html: `<p style="margin:0">${L(u, `Your page is up at ${link(page, page.replace("https://", ""))}, and it is in ${link(`${ORIGIN}/discuss/showcase`, "Showcase")}, where people try new projects.`, `Trang dự án đã có tại ${link(page, page.replace("https://", ""))}, và có mặt trong mục ${link(`${ORIGIN}/discuss/showcase`, "Khoe dự án")}, nơi mọi người dùng thử dự án mới.`)}</p>`
         + (edit ? `<p style="margin:14px 0 0;padding:12px 14px;background:#f6f6f7;border-radius:12px">${u.contact ? L(u, `<b>Your private edit link.</b> Keep this email: anyone with the link can change or remove the listing.<br>${link(edit, edit.replace("https://", "").slice(0, 60) + "…")}`, `<b>Link sửa riêng của bạn.</b> Giữ email này: ai có link đều sửa hoặc gỡ được dự án.<br>${link(edit, edit.replace("https://", "").slice(0, 60) + "…")}`) : L(u, `Edit it any time from ${link(edit, "Settings")}.`, `Sửa bất cứ lúc nào ở trang ${link(edit, "Cài đặt")}.`)}</p>` : "")
+        + share.html
         + (todo.length ? `<p style="margin:16px 0 0">${L(u, "To help people find and try it, add:", "Để mọi người dễ tìm và dùng thử, hãy thêm:")}</p>${li(todo)}` : ""),
-      text: `${page}\n\n${edit ? `${L(u, "Edit", "Sửa")}: ${edit}\n\n` : ""}${todo.map(x => `- ${x}`).join("\n")}`,
+      text: `${page}\n\n${edit ? `${L(u, "Edit", "Sửa")}: ${edit}\n\n` : ""}${share.text}\n\n${todo.map(x => `- ${x}`).join("\n")}`,
       button: [page, L(u, "See your page", "Xem trang dự án")], why: makerWhy(u, p.name) });
     await enqueue(env, u, "live", `live:${slug}:${who_(u)}`, { subject: title, ...m });
   }
@@ -336,7 +354,10 @@ export async function daily(env, now = Date.now()) {
   const bySlug = new Map();
   likes.forEach(l => bySlug.set(l.slug, [...(bySlug.get(l.slug) || []), l]));
   const date = new Date(now).toISOString().slice(0, 10);
+  // a like milestone email today already named the latest people who liked it
+  const told = new Set((await env.DB.prepare("SELECT DISTINCT slug FROM milestones WHERE kind LIKE 'like%' AND at > ?1").bind(now - DAY).all()).results.map(r => r.slug));
   for (const [slug, list] of bySlug) {
+    if (told.has(slug)) continue;
     for (const u of await makers(env, slug)) {
       const fans = list.filter(l => l.id !== u.id);
       if (!fans.length) continue;
@@ -352,6 +373,67 @@ export async function daily(env, now = Date.now()) {
   const { results: fresh } = await env.DB.prepare(`SELECT slug, name, created_at FROM projects WHERE hidden = 0 AND team = 0 AND
     ((created_at <= ?1 AND created_at > ?2) OR (created_at <= ?3 AND created_at > ?4))`).bind(now - 3 * DAY, now - 4 * DAY, now - 7 * DAY, now - 8 * DAY).all();
   for (const p of fresh) await nurture(env, p, now - p.created_at < 5 * DAY ? 3 : 7, now);
+}
+
+// ---------- milestones ----------
+const proj = r => ({ slug: r.slug, name: r.name, tagline: typeof r.tagline === "string" ? JSON.parse(r.tagline) : r.tagline });
+// Whether an account is one of the project's makers: its owner, or a GitHub login it lists.
+const isMaker = (u, p) => !!u && (u.id === p.owner_id || (u.provider !== "email" && JSON.parse(p.maintainers || "[]").some(m => m.toLowerCase() === String(u.login).toLowerCase())));
+/** Records a milestone; true only the first time, so whatever calls this sends its email once. */
+async function reach(env, slug, kind, now = Date.now()) {
+  return (await env.DB.prepare("INSERT OR IGNORE INTO milestones (slug, kind, at) VALUES (?1, ?2, ?3)").bind(slug, kind, now).run()).meta.changes > 0;
+}
+export const LIKE_STEPS = [1, 10, 50, 100];
+
+/** After a like: the likes from people other than its makers, and the highest step it just passed
+ * (lower ones passed at the same time count as reached, without an email). Returns that step or null. */
+export async function likeMilestone(env, slug, now = Date.now()) {
+  const p = await env.DB.prepare("SELECT slug, name, tagline, owner_id, maintainers FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
+  if (!p) return null;
+  const names = JSON.parse(p.maintainers || "[]").map(x => String(x).toLowerCase());
+  const { results: fans } = await env.DB.prepare(`SELECT u.login, u.name FROM likes l JOIN users u ON u.id = l.user_id
+    WHERE l.slug = ?1 AND u.deleted_at IS NULL AND l.user_id != ?2 ${names.length ? `AND NOT (u.provider != 'email' AND lower(u.login) IN (${names.map((_, i) => `?${i + 3}`).join(",")}))` : ""}
+    ORDER BY l.created_at DESC`).bind(slug, p.owner_id ?? 0, ...names).all();
+  const passed = [];
+  for (const step of LIKE_STEPS) if (fans.length >= step && await reach(env, slug, `like${step}`, now)) passed.push(step);
+  if (!passed.length) return null;
+  const step = Math.max(...passed);
+  await milestoneMail(env, p, `like${step}`, { step, fans: fans.slice(0, 3) });
+  return step;
+}
+
+/** When a week freezes: its top 10 hear about it, once per project (a first top 3 is its own
+ * milestone, with the award badge; it counts as the top 10 too). `ranks` from top.js rankWeek(). */
+export async function weekMilestones(env, w, ranks, now = Date.now()) {
+  for (const r of ranks.filter(x => x.rank <= 10)) {
+    const p = await env.DB.prepare("SELECT slug, name, tagline FROM projects WHERE slug = ?1 AND hidden = 0").bind(r.slug).first();
+    if (!p) continue;
+    const top3 = r.rank <= 3 && await reach(env, r.slug, "top3", now);
+    const top10 = await reach(env, r.slug, "top10", now);
+    if (top3 || top10) await milestoneMail(env, p, top3 ? "top3" : "top10", { rank: r.rank, week: w });
+  }
+}
+
+const WEEK_LABEL = w => { const a = new Date(w.start), b = new Date(w.end - DAY), f = d => d.toISOString().slice(5, 10).split("-").reverse().join("/"); return `${f(a)} – ${f(b)}`; };
+async function milestoneMail(env, p, kind, d) {
+  if (!ready(env)) return;
+  const page = `${ORIGIN}/p/${p.slug}`, pr = proj(p);
+  for (const u of await makers(env, p.slug)) {
+    const who = d.fans?.[0] ? d.fans[0].name || `@${d.fans[0].login}` : null;
+    const week = d.week ? `${d.week.key} (${WEEK_LABEL(d.week)})` : "";
+    const [title, lead, button, badge] =
+      kind === "like1" ? [L(u, `${p.name} got its first like${who ? `, from ${who}` : ""}`, `${p.name} có lượt thích đầu tiên${who ? `, từ ${who}` : ""}`),
+        L(u, "People trust a project others already like, so now is a good time to share it.", "Người ta tin những dự án đã có người thích, nên giờ là lúc tốt để chia sẻ nó."), [`${page}#share-kit`, L(u, "Open your share kit", "Mở bộ chia sẻ")], "listed"]
+      : kind.startsWith("like") ? [L(u, `${p.name} reached ${d.step} likes`, `${p.name} đã đạt ${d.step} lượt thích`),
+        L(u, `${d.step} people like it now${d.fans?.length ? `, most recently ${d.fans.map(f => `@${f.login}`).join(", ")}` : ""}. Show it off: share the page, or put the badge in your README.`, `Đã có ${d.step} người thích${d.fans?.length ? `, mới nhất là ${d.fans.map(f => `@${f.login}`).join(", ")}` : ""}. Khoe đi: chia sẻ trang dự án, hoặc gắn huy hiệu vào README.`), [`${page}#share-kit`, L(u, "Open your share kit", "Mở bộ chia sẻ")], "listed"]
+      : kind === "top3" ? [L(u, `${p.name} is #${d.rank} of the week`, `${p.name} đứng hạng ${d.rank} của tuần`),
+        L(u, `The week ${week} is over and its ranks are final: ${p.name} finished #${d.rank}. That comes with an award badge for your README or site.`, `Tuần ${week} đã kết thúc và thứ hạng đã chốt: ${p.name} đứng hạng ${d.rank}. Kèm theo đó là huy hiệu giải thưởng cho README hay trang web của bạn.`), [`${ORIGIN}/top/${d.week.key}`, L(u, "See the week", "Xem bảng xếp hạng tuần")], "top"]
+      : [L(u, `${p.name} made the weekly top 10, at #${d.rank}`, `${p.name} lọt top 10 tuần, hạng ${d.rank}`),
+        L(u, `The week ${week} is over and its ranks are final: ${p.name} finished #${d.rank} of the projects people liked, talked about and opened most.`, `Tuần ${week} đã kết thúc và thứ hạng đã chốt: ${p.name} đứng hạng ${d.rank} trong số những dự án được thích, được bàn và được mở nhiều nhất.`), [`${ORIGIN}/top/${d.week.key}`, L(u, "See the week", "Xem bảng xếp hạng tuần")], "listed"];
+    const share = emailShare(u, pr, { badge, top: kind === "top3" ? { rank: d.rank, week: d.week.key } : null });
+    const m = layout(u, { pre: lead, title, html: `<p style="margin:0">${esc(lead)}</p>${share.html}`, text: `${lead}\n${page}\n\n${share.text}`, button, why: makerWhy(u, p.name) });
+    await enqueue(env, u, "milestone", `milestone:${p.slug}:${kind}:${who_(u)}`, { subject: title, ...m }, 1);
+  }
 }
 
 // ---------- unsubscribe ----------

@@ -30,6 +30,11 @@
 //                                        GET /api/check/report; vetcode.openyard.cloud may call these three too)
 //   GET  /api/check/queue, POST /api/check/result   the same, for the scanner workflow (VET_TOKEN)
 //   GET  /badge/gh/<owner>/<repo>.svg              badge for any checked repository
+//   GET  /badge/listed/<slug>.svg, /badge/top/<slug>.svg   "Listed on OpenYard" (likes, or this week's
+//                              rank) and the weekly award (best frozen top-3 rank; 404 with a grey badge without one)
+//   GET  /embed/<slug>         a small card other sites can frame (no script)     GET /kit.js   the share kit's script
+//   GET  /api/kit/<slug>       the share kit, for the people who can edit the project (share.js)
+//   GET  /top, /top/<year>-W<week>   the weekly top 10 (top.js); the cron freezes each finished week
 // The cron trigger refreshes GitHub stats a few repositories at a time.
 import SITE from "../site.config.json" with { type: "json" };
 import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
@@ -46,6 +51,8 @@ import { parseRepo, repoInfo, repoActivity, RateLimited, orgPeople } from "./git
 import { handleAuth, currentUser, tokenUser, isAdmin, sessionFor, landing, safeReturn, randomToken, fromUs } from "./auth.js";
 import { clientScript, relay, track, RELAY } from "./analytics.js";
 import { keysOf, findListed, findTwin, movedTo, NOT_LISTED } from "./dedupe.js";
+import { REFS, kitHtml, KIT_JS, listedBadge, topBadge, shield, BADGE_HEADERS, embedPage, EMBED_HEADERS } from "./share.js";
+import { buzz, weekOf, parseWeek, prevWeek, nextWeek, liveRanks, frozen, freeze, firstWeek, bestTop3, topPage } from "./top.js";
 
 const DAY = 86400000;
 const TYPES = ["app", "open-source"], STATUSES = ["live", "beta", "soon"], KINDS = ["people", "wild", "dev"];
@@ -83,9 +90,7 @@ function trend(p, s, clicks, talk, now, likes = 0, views = 0) {
   const age = (now - Date.parse(p.added)) / DAY;
   return Math.round((buzz(s, clicks, talk, likes, views) + (age < 14 ? 6 * (1 - age / 14) : 0)) * 10) / 10;
 }
-// the week's activity alone, without the boost for new listings; a page view weighs as much as a
-// click-through, capped at 6 (12 views, as much as 3 likes) since views are the easiest to inflate
-const buzz = (s, clicks, talk, likes, views = 0) => likes * 2 + talk * 2 + clicks * 0.5 + Math.min(views * 0.5, 6) + (s ? Math.min(s.stars_7d * 2, 6) : 0);
+// buzz() (top.js) is the week's activity alone, without the boost for new listings; the weekly top ranks by it
 
 function toApi(row, now) {
   const p = {
@@ -394,12 +399,18 @@ async function view(req, env, url) {
   const ua = req.headers.get("User-Agent") || "";
   if (!fromUs(req, url) || !ua || BOTS.test(ua)) return done;
   let b; try { b = await req.json(); } catch { return done; }
-  const slug = String(b.slug || "").slice(0, 80), now = Date.now(), day = today(now);
+  const slug = String(b.slug || "").slice(0, 80), now = Date.now(), day = today(now), ip = req.headers.get("CF-Connecting-IP") || "0";
   const row = await env.DB.prepare("SELECT owner_id, maintainers FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
   if (!row || owns(await currentUser(req, env), row)) return done;
-  const seen = await sha256(`${req.headers.get("CF-Connecting-IP") || "0"}|${ua}|${slug}|${day}|openyard-view`);
+  const seen = await sha256(`${ip}|${ua}|${slug}|${day}|openyard-view`);
   const r = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(seen, now).run();
   if (r.meta.changes) await env.DB.prepare("INSERT INTO views (slug, day, n) VALUES (?1, ?2, 1) ON CONFLICT (slug, day) DO UPDATE SET n = n + 1").bind(slug, day).run();
+  // the share link it came from, for the maker's stats only (never Trending): known refs only, once per visitor, ref and day
+  const ref = typeof b.ref === "string" && REFS.has(b.ref) ? b.ref : null;
+  if (ref) {
+    const r2 = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(await sha256(`${ip}|${ua}|${slug}|${day}|${ref}|openyard-ref`), now).run();
+    if (r2.meta.changes) await env.DB.prepare("INSERT INTO refs (slug, day, ref, n) VALUES (?1, ?2, ?3, 1) ON CONFLICT (slug, day, ref) DO UPDATE SET n = n + 1").bind(slug, day, ref).run();
+  }
   return done;
 }
 
@@ -883,6 +894,8 @@ async function likes(req, env, url, ctx) {
   if (!had) {
     await env.DB.prepare("INSERT INTO likes (slug, user_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING").bind(slug, user.id, Date.now()).run();
     ctx.waitUntil(track(env, "project liked", user.id, { slug }));
+    // the first like, 10, 50, 100: once per project, low-priority mail (email.js)
+    ctx.waitUntil(mail.likeMilestone(env, slug).then(step => step && mail.drain(env, 3)).catch(e => console.error("like milestone", e)));
   }
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM likes WHERE slug = ?1").bind(slug).first();
   const { results: people } = await env.DB.prepare(`SELECT u.login, u.avatar FROM likes l JOIN users u ON u.id = l.user_id
@@ -1082,18 +1095,24 @@ async function ogQueue(env, now) {
   const { results: topics } = await env.DB.prepare(`SELECT t.id, t.cat, t.title, t.created_at, u.login, u.name, u.avatar,
       (SELECT COUNT(*) FROM comments c WHERE c.slug = 't-' || t.id AND c.deleted = 0) AS replies
     FROM topics t JOIN users u ON u.id = t.user_id WHERE t.deleted = 0 AND t.og IS NULL ORDER BY t.created_at DESC LIMIT 20`).all();
-  return json({ projects: all.filter(p => want.has(p.slug)), topics: topics.map(tp => ({ ...tp, cat: { slug: tp.cat, name: DCAT[tp.cat]?.name, c: DCAT[tp.cat]?.c } })) }, 200, { "Cache-Control": "no-store" });
+  // frozen weeks with anyone in them: their top 3 as the projects look now
+  const { results: wks } = await env.DB.prepare("SELECT week FROM top_weeks WHERE og IS NULL AND entries > 0 ORDER BY week DESC LIMIT 4").all();
+  const bySlug = new Map(all.map(p => [p.slug, p]));
+  const weeks = [];
+  for (const { week } of wks) weeks.push({ week, ranks: (await frozen(env, week)).ranks.slice(0, 3).map(r => { const p = bySlug.get(r.slug); return { rank: r.rank, name: p?.name || r.name, logo: p?.logo || null, logoStyle: p?.logoStyle || null, color: p?.color || null, tagline: p?.tagline || null }; }) });
+  return json({ projects: all.filter(p => want.has(p.slug)), topics: topics.map(tp => ({ ...tp, cat: { slug: tp.cat, name: DCAT[tp.cat]?.name, c: DCAT[tp.cat]?.c } })), weeks }, 200, { "Cache-Control": "no-store" });
 }
 async function ogSave(req, env, kind, id, now) {
   const buf = new Uint8Array(await req.arrayBuffer());
   if (buf.length < 1000 || buf.length > 1024 * 1024 || buf[0] !== 0x89 || buf[1] !== 0x50) return fail("Send a PNG under 1 MB.");
-  const row = kind === "project"
-    ? await env.DB.prepare("SELECT og FROM projects WHERE slug = ?1").bind(id).first()
+  const row = kind === "project" ? await env.DB.prepare("SELECT og FROM projects WHERE slug = ?1").bind(id).first()
+    : kind === "week" ? await env.DB.prepare("SELECT og FROM top_weeks WHERE week = ?1").bind(id).first()
     : await env.DB.prepare("SELECT og FROM topics WHERE id = ?1").bind(+id).first();
   if (!row) return fail("Not found.", 404);
   const og = await storeUpload(env, { type: "image/png", buf }, now);
   await env.DB.batch([
-    kind === "project" ? env.DB.prepare("UPDATE projects SET og = ?2, og_at = ?3 WHERE slug = ?1").bind(id, og, now) : env.DB.prepare("UPDATE topics SET og = ?2 WHERE id = ?1").bind(+id, og),
+    kind === "project" ? env.DB.prepare("UPDATE projects SET og = ?2, og_at = ?3 WHERE slug = ?1").bind(id, og, now)
+      : kind === "week" ? env.DB.prepare("UPDATE top_weeks SET og = ?2 WHERE week = ?1").bind(id, og) : env.DB.prepare("UPDATE topics SET og = ?2 WHERE id = ?1").bind(+id, og),
     // the image it replaces, if it was one of ours
     ...(row.og?.startsWith("/u/") ? [env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(row.og.slice(3))] : []),
   ]);
@@ -1188,14 +1207,56 @@ async function pulse(env, now) {
   return { recent, likes, talk, people, accounts, crew };
 }
 
-async function page(env, slug) {
+// The project page; its makers (owns()) also get the share kit, so their copy is never cached for others.
+async function page(env, slug, user) {
   const row = await env.DB.prepare("SELECT * FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
   if (!row) return null;
   const now = Date.now(), all = await listProjects(env, now);
   const stats = await env.DB.prepare("SELECT * FROM stats WHERE slug = ?1").bind(slug).first();
   const vet = await env.DB.prepare("SELECT * FROM vets WHERE slug = ?1").bind(slug).first();
-  const here = all.find(p => p.slug === slug);
-  return projectPage({ ...toApi(row, now), likes: here?.likes || 0, comments: here?.comments || 0, views: here?.views || 0, views_7d: here?.views_7d || 0, owner: here?.owner }, all, SITE, stats, now, vet);
+  const here = all.find(p => p.slug === slug), mine = owns(user, row);
+  const kit = mine ? await kitFor(env, row, now, "page") : "";
+  return { mine, html: projectPage({ ...toApi(row, now), likes: here?.likes || 0, comments: here?.comments || 0, views: here?.views || 0, views_7d: here?.views_7d || 0, owner: here?.owner }, all, SITE, stats, now, vet, kit) };
+}
+// The share kit for a listing: its weekly ranks and the last 30 days of visits from shared links.
+async function kitFor(env, row, now, where) {
+  const top = await bestTop3(env, row.slug);
+  const live = (await liveRanks(env, now)).find(r => r.slug === row.slug)?.rank || null;
+  const { results: refs } = await env.DB.prepare("SELECT ref, SUM(n) AS n FROM refs WHERE slug = ?1 AND day >= ?2 GROUP BY ref ORDER BY n DESC, ref").bind(row.slug, today(now - 30 * DAY)).all();
+  return kitHtml({ slug: row.slug, name: row.name, tagline: JSON.parse(row.tagline) }, { top, live, refs, lang: row.contact_lang, where });
+}
+
+// A finished week: frozen once; a week that just ended also tells its top 10, wakes the og
+// workflow for its share image and tells the search engines. The cron calls it every hour.
+async function closeWeek(env, w, now) {
+  const ranks = await freeze(env, w, now);
+  if (!ranks) return false;
+  if (now - w.end < 3 * DAY) await mail.weekMilestones(env, w, ranks, now);
+  if (ranks.length) await Promise.all([wakeOg(env), announce(env, [`/top/${w.key}`])]).catch(e => console.error("week", e));
+  return true;
+}
+
+// GET /top/<week>: the running week live, a finished one frozen (on first sight if the cron has not yet).
+async function weekPage(env, ctx, url, key, now) {
+  const w = parseWeek(key), cur = weekOf(now), floor = await firstWeek(env);
+  if (!w || w.start > cur.start || (floor && w.start < floor.start)) return Response.redirect(`${url.origin}/top`, 302);
+  const isLive = w.key === cur.key;
+  if (!isLive && !(await frozen(env, w.key))) await closeWeek(env, w, now);
+  const data = isLive ? null : await frozen(env, w.key);
+  const ranks = isLive ? await liveRanks(env, now) : data?.ranks || [];
+  const all = await listProjects(env, now);
+  const { results: archive } = await env.DB.prepare(`SELECT w.week, r.name FROM top_weeks w LEFT JOIN top_ranks r ON r.week = w.week AND r.rank = 1
+    WHERE w.week != ?1 ORDER BY w.week DESC LIMIT 12`).bind(w.key).all();
+  const prev = prevWeek(w), next = nextWeek(w);
+  const html = topPage({ w, ranks, isLive, bySlug: new Map(all.map(p => [p.slug, p])), site: SITE, now, archive, og: data?.row.og || null,
+    prev: !floor || prev.start >= floor.start ? prev : null, next: next.start <= cur.start ? next : null });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": `public, max-age=${isLive ? 60 : 600}` } });
+}
+// The latest frozen week with anyone in it: { week, ranks } or null.
+async function lastTop(env) {
+  const r = await env.DB.prepare("SELECT week FROM top_weeks WHERE entries > 0 ORDER BY week DESC LIMIT 1").first();
+  if (!r) return null;
+  return { week: r.week, ranks: (await frozen(env, r.week)).ranks };
 }
 
 const worker = {
@@ -1288,14 +1349,45 @@ const worker = {
         return Response.redirect(p.url, 302);
       }
       if ((m = /^\/p\/([a-z0-9-]+?)(?:\.html)?\/?$/.exec(path))) {
-        const html = await page(env, m[1]);
+        const pg = await page(env, m[1], await currentUser(req, env));
         // a listing hidden as a duplicate (moved_to) sends its old address to the one that was kept
-        if (!html) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}`, 301) : Response.redirect(url.origin + "/projects", 302); }
-        return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=120" } });
+        if (!pg) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}`, 301) : Response.redirect(url.origin + "/projects", 302); }
+        return new Response(pg.html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": pg.mine ? "private, no-store" : "public, max-age=120" } });
       }
+      if ((m = /^\/api\/kit\/([a-z0-9-]+)$/.exec(path)) && req.method === "GET") {
+        const row = await env.DB.prepare("SELECT * FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first();
+        if (!row || !owns(await currentUser(req, env), row)) return fail("Only the people who can edit this project see its share kit.", 403);
+        return json({ html: await kitFor(env, row, now, "done") }, 200, { "Cache-Control": "private, no-store" });
+      }
+      if (path === "/kit.js") return new Response(KIT_JS, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+      if ((m = /^\/embed\/([a-z0-9-]+)\/?$/.exec(path)) && (req.method === "GET" || req.method === "HEAD")) {
+        const row = await env.DB.prepare("SELECT * FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first();
+        if (!row) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/embed/${to}${url.search}`, 301) : new Response("Not listed on OpenYard.", { status: 404, headers: { ...EMBED_HEADERS, "Content-Type": "text/plain; charset=utf-8" } }); }
+        const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM likes WHERE slug = ?1").bind(m[1]).first();
+        return new Response(embedPage(toApi(row, now), n, url.searchParams.get("theme")), { headers: EMBED_HEADERS });
+      }
+      if ((m = /^\/badge\/listed\/([a-z0-9-]+)\.svg$/.exec(path))) {
+        const row = await env.DB.prepare("SELECT slug FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first();
+        if (!row) return new Response(shield("openyard", "not listed", "#8b949e"), { status: 404, headers: { ...BADGE_HEADERS, "Cache-Control": "public, max-age=600" } });
+        const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM likes WHERE slug = ?1").bind(m[1]).first();
+        const rank = (await liveRanks(env, now)).find(r => r.slug === m[1])?.rank || null;
+        return new Response(listedBadge(n, rank), { headers: BADGE_HEADERS });
+      }
+      if ((m = /^\/badge\/top\/([a-z0-9-]+)\.svg$/.exec(path))) {
+        // only a project that finished a frozen week in its top 3 has one; the rest get a grey badge with a 404
+        const best = await env.DB.prepare("SELECT 1 FROM projects WHERE slug = ?1 AND hidden = 0").bind(m[1]).first() && await bestTop3(env, m[1]);
+        return new Response(topBadge(best?.rank, best?.week), { status: best ? 200 : 404, headers: best ? BADGE_HEADERS : { ...BADGE_HEADERS, "Cache-Control": "public, max-age=600" } });
+      }
+      if ((m = /^\/badge\/sample\/(top|listed)\.svg$/.exec(path))) return new Response(m[1] === "top" ? topBadge(1, weekOf(now).key) : listedBadge(12), { headers: { ...BADGE_HEADERS, "Cache-Control": "public, max-age=86400" } });
+      if (path === "/top" || path === "/top/") {
+        // this week once three projects have some activity, else the last finished week
+        const w = weekOf(now), to = (await liveRanks(env, now)).length >= 3 ? w : prevWeek(w);
+        return new Response(null, { status: 302, headers: { Location: `${url.origin}/top/${to.key}`, "Cache-Control": "public, max-age=300" } });
+      }
+      if ((m = /^\/top\/(\d{4}-W\d{2})\/?$/.exec(path)) && (req.method === "GET" || req.method === "HEAD")) return weekPage(env, ctx, url, m[1], now);
       if (path === "/api/vet/queue" && req.method === "GET") return scanner(req, env) ? vetQueue(env) : fail("Not allowed.", 403);
       if (path === "/api/og/queue" && req.method === "GET") return scanner(req, env) ? ogQueue(env, now) : fail("Not allowed.", 403);
-      if ((m = /^\/api\/og\/(project|topic)\/([a-z0-9-]+)$/.exec(path)) && req.method === "POST") return scanner(req, env) ? ogSave(req, env, m[1], m[2], now) : fail("Not allowed.", 403);
+      if ((m = /^\/api\/og\/(project|topic|week)\/([a-z0-9-]+|\d{4}-W\d{2})$/.exec(path)) && req.method === "POST") return scanner(req, env) ? ogSave(req, env, m[1], m[2], now) : fail("Not allowed.", 403);
       if ((m = /^\/api\/vet\/([a-z0-9-]+)$/.exec(path)) && req.method === "POST") return scanner(req, env) ? vetSave(req, env, m[1], ctx) : fail("Not allowed.", 403);
       if ((m = /^\/badge\/([a-z0-9-]+)\.svg$/.exec(path))) {
         const v = await env.DB.prepare("SELECT v.verdict FROM vets v JOIN projects p ON p.slug = v.slug WHERE v.slug = ?1 AND p.hidden = 0").bind(m[1]).first();
@@ -1349,7 +1441,7 @@ const worker = {
       if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
         const all = await listProjects(env, now), [p, talk] = await Promise.all([pulse(env, now), discussItems(env, null, all)]);
         // Discussions: topics, and project threads people have replied to
-        return new Response(homePage({ all, site: SITE, pulse: p, talk: talk.filter(x => x.kind === "topic" || x.replies), now }), { headers: HTML });
+        return new Response(homePage({ all, site: SITE, pulse: p, talk: talk.filter(x => x.kind === "topic" || x.replies), now, top: await lastTop(env) }), { headers: HTML });
       }
       if ((m = /^\/@([A-Za-z0-9-]{1,39})\/?$/.exec(path))) {
         const person = await env.DB.prepare("SELECT id, login, name, avatar, bio, created_at, provider FROM users WHERE login = ?1 COLLATE NOCASE AND deleted_at IS NULL AND banned = 0").bind(m[1]).first();
@@ -1374,7 +1466,7 @@ const worker = {
       }
       if (path === "/llms.txt") {
         const checks = (await env.DB.prepare("SELECT repo, verdict FROM repo_checks WHERE status = 'done' ORDER BY scanned_at DESC LIMIT 50").all()).results;
-        return new Response(llmsTxt(await listProjects(env, now), checks), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=600" } });
+        return new Response(llmsTxt(await listProjects(env, now), checks, await lastTop(env)), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=600" } });
       }
       if (path === "/admin/invites" && req.method === "GET") return invites(req, env, now);
       if ((m = /^\/check\/([\w.-]+)\/([\w.-]+?)\/?$/.exec(path))) {
@@ -1406,6 +1498,9 @@ const worker = {
           ...tps.map(tp => ({ path: topicPath(tp), at: day(tp.last_at) })),
           ...tagPages(all).map(x => ({ path: `/tags/${x}`, at: newest(all.filter(p => (p.tags || []).includes(x))) })),
           ...[...new Set(all.flatMap(p => p.maintainers))].map(x => ({ path: `/@${x}` })),
+          // the weekly top: this week, and every finished week anyone was ranked in
+          { path: `/top/${weekOf(now).key}`, at: today(now) },
+          ...(await env.DB.prepare("SELECT week, frozen_at FROM top_weeks WHERE entries > 0 ORDER BY week DESC LIMIT 500").all()).results.map(r => ({ path: `/top/${r.week}`, at: day(r.frozen_at) })),
         ];
         return new Response(sitemap(all.map(p => ({ ...p, at: day(atOf(p)) })), talkAt() || today(now), checks, pages), { headers: { "Content-Type": "application/xml" } });
       }
@@ -1422,6 +1517,8 @@ const worker = {
     // Mondays at 01:17 UTC (08:17 in Vietnam) queue the weekly note; every hour send what is waiting.
     const at = new Date(event.scheduledTime);
     ctx.waitUntil((async () => {
+      // the week that just ended is frozen once (every hour tries, in case a run was missed)
+      await closeWeek(env, prevWeek(weekOf(event.scheduledTime)), event.scheduledTime).catch(e => console.error("week", e));
       if (at.getUTCDay() === 1 && at.getUTCHours() === 1) await mail.digest(env, await listProjects(env, event.scheduledTime), event.scheduledTime);
       if (at.getUTCHours() === 1) await mail.daily(env, event.scheduledTime); // likes of the day, day-3 and day-7 notes
       await mail.drain(env, 40);
