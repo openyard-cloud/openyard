@@ -43,6 +43,19 @@ Makers can add the result to their README:
 
 The checks run in [`.github/workflows/vet.yml`](.github/workflows/vet.yml) with [`scripts/vet.mjs`](scripts/vet.mjs), which posts each result with the `VET_TOKEN` secret (set the same value in GitHub Actions and with `npx wrangler secret put VET_TOKEN`).
 
+## Share it, get ranked, show it off
+
+After publishing, and on the project page for the people who can edit it, makers get a **share kit**: a short ready post in English and Vietnamese, one-click buttons for X, Facebook, LinkedIn, Reddit, Hacker News, Threads and Bluesky, and badge and embed snippets. Links from it carry `?ref=<network>`, counted per day for the maker's own stats (never for Trending).
+
+- `/badge/listed/<slug>.svg` shows a project's likes, or its rank while it is in this week's top 10.
+- `/top/<year>-W<week>` is the weekly top 10 (ISO weeks, UTC), ranked by the week's own activity with Trending's weights. The cron freezes each finished week, so its ranks never change; a week's top 3 get `/badge/top/<slug>.svg` (a project without one gets a grey badge with a 404).
+- `/embed/<slug>` is a small card any site can frame; it runs no script.
+- Makers hear about milestones by email, once each: the first like, 10, 50 and 100 likes, a weekly top 10 or top 3. The first comment is said in the comment email itself. Milestone mail waits behind everything else and keeps room in the daily budget.
+
+```markdown
+[![Listed on OpenYard](https://openyard.cloud/badge/listed/<slug>.svg)](https://openyard.cloud/p/<slug>?ref=badge)
+```
+
 ## Join the community
 
 Share what you are making, ask when you are stuck, help someone else. Developers, designers, translators, testers and people with ideas are all welcome. Come say hi in [Discuss](https://openyard.cloud/discuss), or [introduce yourself](https://github.com/openyard-cloud/openyard/issues/new?template=join-team.yml).

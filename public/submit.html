@@ -30,6 +30,7 @@ nav .wrap{display:flex;align-items:center;gap:20px;height:64px}
 .nlinks{display:flex;gap:2px;margin-left:6px}.nlinks a{font-size:14px;font-weight:500;color:var(--muted);padding:6px 10px;border-radius:9px;white-space:nowrap;transition:color .2s,background .2s}
 .nlinks a:hover{color:var(--ink)}.nlinks a[aria-current]{color:var(--ink);background:var(--bg2)}
 @media (max-width:820px){nav .wrap{flex-wrap:wrap;height:auto;padding-top:12px;padding-bottom:6px;row-gap:6px}.nlinks{order:3;flex-basis:100%;margin:0 0 0 -10px;overflow-x:auto;scrollbar-width:none}.nlinks::-webkit-scrollbar{display:none}}
+@media (max-width:480px){.nlinks a{padding:6px 7px;font-size:13px}}
 .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 .gate{max-width:640px;margin:0 0 40px}.gate p{margin:8px 0 18px}.right #me{height:34px;padding:0 14px;font-size:13px}
 .chip{border:1px solid var(--line2);background:transparent;color:var(--ink);border-radius:999px;height:34px;padding:0 14px;font:500 13px Inter,sans-serif;cursor:pointer}.chip:hover{background:var(--bg2)}
@@ -108,7 +109,7 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
 <body>
 <nav><div class="wrap">
   <a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Open<em>Yard</em></span></a>
-  <div class="nlinks"><a href="/projects"><span data-vi="Dự án">Projects</span></a><a href="/discuss"><span data-vi="Thảo luận">Discuss</span></a><a href="/check"><span data-vi="Kiểm tra repo">Check a repo</span></a><a href="/submit" aria-current="page"><span data-vi="Gửi dự án">Submit</span></a></div>
+  <div class="nlinks"><a href="/projects"><span data-vi="Dự án">Projects</span></a><a href="/top"><span data-vi="Top tuần">Top</span></a><a href="/discuss"><span data-vi="Thảo luận">Discuss</span></a><a href="/check"><span data-vi="Kiểm tra repo">Check a repo</span></a><a href="/submit" aria-current="page"><span data-vi="Gửi dự án">Submit</span></a></div>
   <div class="right"><button class="chip" id="lang" type="button" aria-label="Switch language">VI</button><a class="btn sm line" id="me" href="/signin"><span data-vi="Đăng nhập">Sign in</span></a><script src="/me.js" defer></script><script src="/ph.js" defer></script></div>
 </div></nav>
 
@@ -197,6 +198,7 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
   <h2 data-vi="Đã lên OpenYard! 🎉">You're in the yard! 🎉</h2>
   <p class="lead" data-vi="Trang dự án đã có, và dự án có mặt trong mục Khoe dự án. Ghé trang dự án để trả lời mọi người nhé.">Your page is live, and it is in Showcase. Drop by your page and answer people there.</p>
   <div class="actions" style="margin-top:22px"><a class="btn dark" id="done-page" href="/" data-vi="Xem trang dự án">See your page</a><a class="btn line" href="/discuss/showcase" data-vi="Xem mục Khoe dự án">See Showcase</a></div>
+  <div id="kit-slot" style="margin-top:22px"></div>
   <div class="box">
     <h2 id="link-h" data-vi="Link sửa riêng của bạn">Your private edit link</h2>
     <p id="link-p" data-vi="Ai có link này đều sửa hay gỡ được dự án. Chúng mình cũng vừa gửi link này tới email của bạn.">Anyone with this link can change or remove the listing. We also sent it to your email.</p>
@@ -403,11 +405,21 @@ input:focus,textarea:focus,select:focus{border-color:#8b7cff;box-shadow:0 0 0 4p
       $("again").hidden = !d.again;
       if (d.owner && d.edit) $("owned").hidden = false;
       $("done").classList.add("on"); scrollTo(0, 0);
+      loadKit(d.slug);
       window.posthog?.capture?.("submit form sent"); // the last step of the submit funnel in PostHog
     } catch (e) {
       $("err").textContent = e.message || T("Something went wrong. Try again.", "Có lỗi xảy ra. Thử lại nhé.");
       if (window.turnstile && tsKey) turnstile.reset();
     } finally { if (!done) busy(false); }
+  }
+  /* the share kit: a ready post, share buttons and a badge (it translates itself with the page) */
+  async function loadKit(slug) {
+    try {
+      const r = await fetch("/api/kit/" + encodeURIComponent(slug), { credentials: "same-origin" });
+      if (!r.ok) return;
+      $("kit-slot").innerHTML = (await r.json()).html;
+      if (!window.OY_KIT) { const s = document.createElement("script"); s.src = "/kit.js"; document.body.appendChild(s); }
+    } catch (e) {}
   }
   /* one send at a time: the button locks on click and says it is working */
   let sending = false;

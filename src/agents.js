@@ -327,6 +327,7 @@ export function draftPage({ site, user, token = "", draft = null, preview = null
     <h2>${t("You're in the yard! 🎉", "Đã lên OpenYard! 🎉")}</h2>
     <p class="lead">${t("Your page is live, and it is in Showcase. Drop by your page and answer people there.", "Trang dự án đã có, và dự án có mặt trong mục Khoe dự án. Ghé trang dự án để trả lời mọi người nhé.")}</p>
     <div class="dacts"><a class="btn dark" id="done-page" href="/">${t("See your page", "Xem trang dự án")}</a><a class="btn line" href="/discuss/showcase">${t("See Showcase", "Xem mục Khoe dự án")}</a></div>
+    <div id="kit-slot" style="margin-top:22px"></div>
     <div class="box" id="link-box"><h2>${t("Your private edit link", "Link sửa riêng của bạn")}</h2>
       <p>${t("Anyone with this link can change or remove the listing. We also sent it to your email.", "Ai có link này đều sửa hay gỡ được dự án. Chúng mình cũng vừa gửi link này tới email của bạn.")}</p>
       <div class="elink"><input type="text" id="edit-link" readonly aria-label="Edit link" data-vi-aria-label="Link sửa"><button class="btn line sm" type="button" id="copy">${ic(I.copy)}<span>${t("Copy", "Chép")}</span></button></div>
@@ -355,6 +356,11 @@ export function draftPage({ site, user, token = "", draft = null, preview = null
       if (d.edit) document.getElementById("edit-link").value = location.origin + d.edit; else document.getElementById("link-box").hidden = true;
       document.getElementById("done").hidden = false; scrollTo(0, 0);
       window.posthog?.capture?.("agent draft published");
+      // the share kit: a ready post, share buttons and a badge
+      fetch("/api/kit/" + encodeURIComponent(d.slug), { credentials: "same-origin" }).then(k => k.ok ? k.json() : null).then(k => {
+        if (!k) return; document.getElementById("kit-slot").innerHTML = k.html;
+        if (!window.OY_KIT) { const s = document.createElement("script"); s.src = "/kit.js"; document.body.appendChild(s); }
+      }).catch(() => {});
     } catch (x) { msg.className = "msg bad"; msg.textContent = x.message || T("Something went wrong. Try again.", "Có lỗi xảy ra. Thử lại nhé."); }
     finally { if (!root.hidden) { btns.forEach(x => x.disabled = false); b.removeAttribute("aria-busy"); } }
   }));
