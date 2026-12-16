@@ -211,7 +211,11 @@ test("share links and snippets: names with quotes, & and Vietnamese letters are 
   assert.equal(links.linkedin.searchParams.get("url"), `${ORIGIN}/p/tom-jerry?ref=linkedin`);
   assert.equal(links.reddit.searchParams.get("title"), `Tom & "Jerry's" Bếp: Nấu ăn nhanh & rẻ`);
   assert.equal(links.hn.searchParams.get("t"), `Show HN: Tom & "Jerry's" Bếp – Cook <fast> & cheap`); // English only
-  assert.equal(links.hn.searchParams.get("u"), `${ORIGIN}/p/tom-jerry?ref=hn`);
+  assert.equal(links.hn.searchParams.get("u"), `${ORIGIN}/p/tom-jerry?ref=hn`); // no site of its own: its OpenYard page
+  const own = Object.fromEntries(shareLinks({ ...p, url: "https://tomjerry.example/?a=1&b=2" }, "en").map(l => [l.id, new URL(l.href)]));
+  assert.equal(own.hn.searchParams.get("u"), "https://tomjerry.example/?a=1&b=2"); // Show HN wants the project itself
+  assert.equal(own.reddit.searchParams.get("url"), "https://tomjerry.example/?a=1&b=2");
+  assert.equal(own.x.searchParams.get("url"), `${ORIGIN}/p/tom-jerry?ref=x`);
   assert.equal(links.threads.searchParams.get("text"), `${post(p, "vi")}\n${ORIGIN}/p/tom-jerry?ref=threads`);
   assert.equal(links.bluesky.searchParams.get("text"), `${post(p, "vi")}\n${ORIGIN}/p/tom-jerry?ref=bluesky`);
   for (const l of shareLinks(p, "en")) { assert.doesNotMatch(l.href, /[ "<>&]{2}|[ "<>]/); assert.ok(REFS.has(l.id)); }

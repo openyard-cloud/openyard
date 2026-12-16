@@ -341,6 +341,7 @@ ${FOOTER_CSS}
 .nlinks a:hover{color:var(--ink)}.nlinks a[aria-current]{color:var(--ink);background:var(--bg2)}
 @media (min-width:821px) and (max-width:1060px){nav.pinned .nlinks{display:none}}
 @media (max-width:820px){nav .wrap{flex-wrap:wrap;height:auto;padding-top:12px;padding-bottom:6px;row-gap:6px}.nlinks{order:3;flex-basis:100%;margin:0 0 0 -10px;overflow-x:auto;scrollbar-width:none}.nlinks::-webkit-scrollbar{display:none}}
+@media (max-width:480px){.nlinks a{padding:6px 7px;font-size:13px}}
 /* project page: two columns, the sidebar stays in view */
 .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
 .eyebrow::before{content:"";width:8px;height:8px;border-radius:50%;background:linear-gradient(135deg,#7c9cff,#b67cff,#ff7eb0,#ffc56b)}

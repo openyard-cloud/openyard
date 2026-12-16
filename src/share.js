@@ -41,8 +41,9 @@ export function shareLinks(p, lang) {
     x: `https://x.com/intent/post?text=${q(text)}&url=${q(u("x"))}`,
     facebook: `https://www.facebook.com/sharer/sharer.php?u=${q(u("facebook"))}`,
     linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${q(u("linkedin"))}`,
-    reddit: `https://www.reddit.com/submit?url=${q(u("reddit"))}&title=${q(title)}`,
-    hn: `https://news.ycombinator.com/submitlink?u=${q(u("hn"))}&t=${q(hn)}`,
+    // Show HN and most subreddits want the project itself, not a directory page: point them at its own site
+    reddit: `https://www.reddit.com/submit?url=${q(p.url || u("reddit"))}&title=${q(title)}`,
+    hn: `https://news.ycombinator.com/submitlink?u=${q(p.url || u("hn"))}&t=${q(hn)}`,
     threads: `https://www.threads.net/intent/post?text=${q(`${text}\n${u("threads")}`)}`,
     bluesky: `https://bsky.app/intent/compose?text=${q(`${text}\n${u("bluesky")}`)}`,
   };
