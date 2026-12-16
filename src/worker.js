@@ -11,6 +11,7 @@
 //   POST /api/tokens, DELETE /api/tokens/<id>   personal tokens for agents, from /settings
 //   GET  /projects, /apps, /open-source, /for-people, /wild-ideas, /dev-tools, /tags/<tag>, /about, /community   (hub.js)
 //   GET  /p/<slug>             project page      GET /go/<slug>  counted redirect to the project
+//                              AI assistants reading a page, its .md twin or MCP search are counted apart (ai.js)
 //   GET  /u/<id>               uploaded logo or screenshot     GET /sitemap.xml
 //   GET/POST /api/comments, DELETE /api/comments/<id>   comments on project pages (GitHub sign-in, see auth.js)
 //   GET/POST /api/likes        like a project (signed in); its makers hear about it once a day
@@ -37,6 +38,7 @@
 //   GET  /top, /top/<year>-W<week>   the weekly top 10 (top.js); the cron freezes each finished week
 // The cron trigger refreshes GitHub stats a few repositories at a time.
 import SITE from "../site.config.json" with { type: "json" };
+import { AI_UA, aiReader } from "./ai.js";
 import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
 import { agentsMd, agentsPage, draftPage, MCP_TOOLS, MCP_INSTRUCTIONS } from "./agents.js";
 import * as mail from "./email.js";
@@ -393,11 +395,14 @@ const owns = (user, row) => !!user && (row.owner_id === user.id || (user.provide
 // POST /api/view {slug}: the project page says it was seen. Counted once per visitor, project and
 // day, never for its own makers, and not for browsers that say they are bots. Scripts run only in
 // real browsers, so crawlers that do not run JavaScript are not counted at all.
+// AI assistants that fetch for a person (Claude-User, Perplexity-User…) may not say "bot": AI_UA
+// catches them, and aiRead counts them apart.
 const BOTS = /bot|crawl|spider|slurp|preview|headless|lighthouse|monitor|fetch|curl|wget|python|scrapy/i;
+const isBot = ua => !ua || BOTS.test(ua) || AI_UA.test(ua);
 async function view(req, env, url) {
   const done = new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   const ua = req.headers.get("User-Agent") || "";
-  if (!fromUs(req, url) || !ua || BOTS.test(ua)) return done;
+  if (!fromUs(req, url) || isBot(ua)) return done;
   let b; try { b = await req.json(); } catch { return done; }
   const slug = String(b.slug || "").slice(0, 80), now = Date.now(), day = today(now), ip = req.headers.get("CF-Connecting-IP") || "0";
   const row = await env.DB.prepare("SELECT owner_id, maintainers FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
@@ -418,11 +423,22 @@ async function view(req, env, url) {
 // changing the User-Agent does not count again), and not for clients that say they are bots. It
 // shares the seen-hashes of views, which the cron deletes after two days.
 async function click(req, env, slug, now) {
-  const ua = req.headers.get("User-Agent") || "";
-  if (!ua || BOTS.test(ua)) return;
+  if (isBot(req.headers.get("User-Agent") || "")) return;
   const day = today(now), seen = await sha256(`${req.headers.get("CF-Connecting-IP") || "0"}|${slug}|${day}|openyard-click`);
   const r = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(seen, now).run();
   if (r.meta.changes) await env.DB.prepare("INSERT INTO clicks (slug, day, n) VALUES (?1, ?2, 1) ON CONFLICT (slug, day) DO UPDATE SET n = n + 1").bind(slug, day).run();
+}
+
+// AI reads (ai.js): a project page or .md twin fetched by an AI that names itself, or projects that
+// came back from search_projects on /mcp. For the maker's share kit only, never Trending. A fetch a
+// person asked for counts once per connection, project and day; a crawler once per project and day.
+async function aiRead(env, req, slugs, reader, now) {
+  if (!reader || !slugs.length) return;
+  const day = today(now), ip = reader.asked ? req.headers.get("CF-Connecting-IP") || "0" : "";
+  for (const slug of slugs) {
+    const r = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(await sha256(`${ip}|${reader.who}|${slug}|${day}|openyard-ai`), now).run();
+    if (r.meta.changes) await env.DB.prepare("INSERT INTO ai_reads (slug, day, who, n) VALUES (?1, ?2, ?3, 1) ON CONFLICT (slug, day, who) DO UPDATE SET n = n + 1").bind(slug, day, reader.who).run();
+  }
 }
 
 async function authorize(env, slug, tok, user) {
@@ -660,6 +676,7 @@ async function mcp(req, env, ctx, url) {
       const fold = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").toLowerCase();
       const words = fold(args.query || "").split(/\s+/).filter(Boolean), limit = Math.min(Math.max(+args.limit || 10, 1), 25);
       const hits = (await listProjects(env, now)).filter(p => { const hay = fold([p.name, en(p.tagline), vi(p.tagline), en(p.description), ...(p.tags || []), ...p.kinds].join(" ")); return words.every(w => hay.includes(w)); });
+      ctx.waitUntil(aiRead(env, req, hits.slice(0, limit).map(p => p.slug), { who: "mcp", asked: true }, now).catch(e => console.error("ai read", e)));
       return text({ total: hits.length, projects: hits.slice(0, limit).map(p => ({ name: p.name, tagline: en(p.tagline), url: p.url, page: `${url.origin}/p/${p.slug}`, ...(p.repo ? { repo: p.repo } : {}),
         type: p.type, kinds: p.kinds, tags: p.tags, ...(p.stats ? { stars: p.stats.stars } : {}), ...(p.vet ? { code_check: p.vet.verdict } : {}) })) });
     }
@@ -1218,12 +1235,13 @@ async function page(env, slug, user) {
   const kit = mine ? await kitFor(env, row, now, "page") : "";
   return { mine, html: projectPage({ ...toApi(row, now), likes: here?.likes || 0, comments: here?.comments || 0, views: here?.views || 0, views_7d: here?.views_7d || 0, owner: here?.owner }, all, SITE, stats, now, vet, kit) };
 }
-// The share kit for a listing: its weekly ranks and the last 30 days of visits from shared links.
+// The share kit for a listing: its weekly ranks, and the last 30 days of visits from shared links and of AI reads.
 async function kitFor(env, row, now, where) {
   const top = await bestTop3(env, row.slug);
   const live = (await liveRanks(env, now)).find(r => r.slug === row.slug)?.rank || null;
   const { results: refs } = await env.DB.prepare("SELECT ref, SUM(n) AS n FROM refs WHERE slug = ?1 AND day >= ?2 GROUP BY ref ORDER BY n DESC, ref").bind(row.slug, today(now - 30 * DAY)).all();
-  return kitHtml({ slug: row.slug, name: row.name, tagline: JSON.parse(row.tagline) }, { top, live, refs, lang: row.contact_lang, where });
+  const { results: ai } = await env.DB.prepare("SELECT who, SUM(n) AS n FROM ai_reads WHERE slug = ?1 AND day >= ?2 GROUP BY who ORDER BY n DESC, who").bind(row.slug, today(now - 30 * DAY)).all();
+  return kitHtml({ slug: row.slug, name: row.name, tagline: JSON.parse(row.tagline) }, { top, live, refs, ai, lang: row.contact_lang, where });
 }
 
 // A finished week: frozen once; a week that just ended also tells its top 10, wakes the og
@@ -1352,6 +1370,7 @@ const worker = {
         const pg = await page(env, m[1], await currentUser(req, env));
         // a listing hidden as a duplicate (moved_to) sends its old address to the one that was kept
         if (!pg) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}`, 301) : Response.redirect(url.origin + "/projects", 302); }
+        ctx.waitUntil(aiRead(env, req, [m[1]], aiReader(req.headers.get("User-Agent")), now).catch(e => console.error("ai read", e)));
         return new Response(pg.html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": pg.mine ? "private, no-store" : "public, max-age=120" } });
       }
       if ((m = /^\/api\/kit\/([a-z0-9-]+)$/.exec(path)) && req.method === "GET") {
@@ -1423,6 +1442,7 @@ const worker = {
         if (!row) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}.md`, 301) : new Response("No such project.\n", { status: 404, headers: MD }); }
         const stats = await env.DB.prepare("SELECT stars FROM stats WHERE slug = ?1").bind(m[1]).first();
         const vet = await env.DB.prepare("SELECT * FROM vets WHERE slug = ?1").bind(m[1]).first();
+        ctx.waitUntil(aiRead(env, req, [m[1]], aiReader(req.headers.get("User-Agent"), true), now).catch(e => console.error("ai read", e)));
         return new Response(projectMarkdown(toApi(row, now), stats, vet), { headers: MD });
       }
       const HTML = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" };
