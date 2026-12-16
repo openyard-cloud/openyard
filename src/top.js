@@ -186,7 +186,7 @@ export function topPage({ w, ranks, isLive, bySlug, site, now = Date.now(), prev
     return `<li>${p ? `<a href="${link(r)}" style="--c:${esc(p.color || "#6d5bd0")}">${inner}</a>` : `<a class="gone">${inner}</a>`}</li>`;
   };
   const state = isLive
-    ? `<span class="state live"><i></i>${t("Live: ranks freeze when the week ends, Monday 00:00 UTC", "Đang diễn ra: thứ hạng chốt khi hết tuần, 7 giờ sáng thứ Hai giờ Việt Nam")}</span>`
+    ? `<span class="state live"><i></i>${t("Live: ranks freeze when the week ends, Monday 00:00 UTC", "Đang diễn ra: chốt hạng 7 giờ sáng thứ Hai")}</span>`
     : `<span class="state"><i></i>${t("Final: these ranks never change", "Đã chốt: thứ hạng này không đổi nữa")}</span>`;
   const nav = `<div class="wk up" style="--d:4">${prev ? `<a class="prev" href="/top/${prev.key}">${ARROW}${esc(prev.key)}</a>` : ""}${state}${next ? `<a class="next" href="/top/${next.key}">${esc(next.key)}${ARROW}</a>` : ""}</div>`;
   const body = `${hero(`${ic(I.star)} ${t("Top of the week", "Top tuần")} · ${esc(w.key)}`, t(isLive ? "This week's top 10" : "The week's top 10", isLive ? "Top 10 tuần này" : "Top 10 của tuần"),
