@@ -425,7 +425,7 @@ export const head = ({ title, desc, url, image, jsonld, noindex = false, md = nu
 };
 
 // The same top bar and footer on every page the Worker renders, the home page included; submit.html mirrors them.
-const NAV = [["/projects", ["Projects", "Dự án"]], ["/top", ["Top", "Top tuần"]], ["/discuss", ["Discuss", "Thảo luận"]], ["/check", ["Check a repo", "Kiểm tra repo"]], ["/submit", ["Submit", "Gửi dự án"]]];
+const NAV = [["/projects", ["Projects", "Dự án"]], ["/top", ["Top", "Top"]], ["/discuss", ["Discuss", "Thảo luận"]], ["/check", ["Check a repo", "Kiểm tra repo"]], ["/submit", ["Submit", "Gửi dự án"]]];
 export const siteNav = (site, current = "", extra = "") => `<nav><div class="wrap">
   <a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Open<em>Yard</em></span></a>
   <div class="nlinks">${NAV.map(([href, label]) => `<a href="${href}"${href === current ? ' aria-current="page"' : ""}>${t(...label)}</a>`).join("")}</div>
