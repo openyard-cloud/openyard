@@ -163,8 +163,10 @@ const TOP_CSS = `
 .awd{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.awd img{height:20px}
 `;
 
+// a repository's total stars, as GitHub writes them: 717, 1.2k, 15k
+const kilo = n => n < 1000 ? String(n) : n < 10000 ? `${(Math.floor(n / 100) / 10).toString()}k` : `${Math.floor(n / 1000)}k`;
 const stat = (icon, n, label) => `<span title="${esc(label[0])}" data-vi-title="${esc(label[1])}">${ic(icon)}<b>${+n || 0}</b></span>`;
-const why = r => `<span class="why">${stat(I.heart, r.likes, ["likes this week", "lượt thích tuần này"])}${stat(I.talk, r.talk, ["people commenting", "người bình luận"])}${stat(I.eye, (r.views || 0) + (r.clicks || 0), ["visits this week", "lượt ghé tuần này"])}${r.stars ? `<span title="New GitHub stars this week" data-vi-title="Sao GitHub mới trong tuần">${ic(I.star)}<b>+${+r.stars}</b></span>` : ""}<span class="scr" title="Score" data-vi-title="Điểm">${r.score}</span></span>`;
+const why = r => `<span class="why">${stat(I.heart, r.likes, ["likes this week", "lượt thích tuần này"])}${stat(I.talk, r.talk, ["people commenting", "người bình luận"])}${stat(I.eye, (r.views || 0) + (r.clicks || 0), ["visits this week", "lượt ghé tuần này"])}${r.p?.stats?.stars != null ? `<span title="GitHub stars" data-vi-title="Sao GitHub">${ic(I.star)}<b>${kilo(r.p.stats.stars)}</b></span>` : ""}<span class="scr" title="Score" data-vi-title="Điểm">${r.score}</span></span>`;
 
 /** The page for one week. `ranks` are rankWeek() or top_ranks rows; `bySlug` the visible projects
  * (toApi in worker.js) to show their logos and taglines; `isLive` while the week runs. */
@@ -190,7 +192,7 @@ export function topPage({ w, ranks, isLive, bySlug, site, now = Date.now(), prev
     : `<span class="state"><i></i>${t("Final: these ranks never change", "Đã chốt: thứ hạng này không đổi nữa")}</span>`;
   const nav = `<div class="wk up" style="--d:4">${prev ? `<a class="prev" href="/top/${prev.key}">${ARROW}${esc(prev.key)}</a>` : ""}${state}${next ? `<a class="next" href="/top/${next.key}">${esc(next.key)}${ARROW}</a>` : ""}</div>`;
   const body = `${hero(`${ic(I.star)} ${t("Top of the week", "Top tuần")} · ${esc(w.key)}`, t(isLive ? "This week's top 10" : "The week's top 10", isLive ? "Top 10 tuần này" : "Top 10 của tuần"),
-    t(`${enL}. The free projects people liked, talked about and opened most, by the same signals as Trending. Every number on this page counts that week only.`, `${viL}. Những dự án miễn phí được thích, được bàn và được mở nhiều nhất, tính theo cùng cách với mục Đang lên. Mọi con số ở đây chỉ tính trong tuần đó.`), nav)}
+    t(`${enL}. The free projects people liked, talked about and opened most, by the same signals as Trending. Likes, comments and visits count that week only.`, `${viL}. Những dự án miễn phí được thích, được bàn và được mở nhiều nhất, tính theo cùng cách với mục Đang lên. Lượt thích, bình luận và lượt ghé chỉ tính trong tuần đó.`), nav)}
 <div class="wrap">
   ${rows.length ? `<div class="pod">${podium.map(card).join("")}</div>
   ${rest.length ? `<ol class="rk10 reveal" start="4">${rest.map(row).join("")}</ol>` : ""}`
