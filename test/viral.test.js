@@ -297,6 +297,60 @@ test("?ref= is counted per project, day and ref for the maker's stats, once per 
   assert.match((await (await get("/api/kit/alpha", ana)).json()).html, /Visits from shared links.*X<b>2<\/b>.*Reddit<b>1<\/b>/s);
 });
 
+// ---------- AI reads (OY-5) ----------
+
+test("AI reads: assistants that read a page, its .md twin or MCP search are counted apart for the maker, never as views, clicks or Trending", async () => {
+  const ana = await user(1, "ana");
+  project("alpha", { owner: 1 });
+  project("beta", { tagline: { en: "Makes pictures from words too" } });
+  const as = (path, ua, ip = "203.0.113.5", init = {}) => call(new Request(ORIGIN + path, { ...init, headers: { "User-Agent": ua, "CF-Connecting-IP": ip, ...(init.headers || {}) } }));
+  const CLAUDE = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)";
+  const PPLX = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)";
+  const GPTBOT = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)";
+  // a person asked Claude twice from one place, once from another: two reads
+  await as("/p/alpha", CLAUDE); await as("/p/alpha", CLAUDE); await as("/p/alpha.md", CLAUDE, "203.0.113.6");
+  // a crawler counts once a day wherever it comes from
+  await as("/p/alpha", GPTBOT, "203.0.113.7"); await as("/p/alpha", GPTBOT, "203.0.113.8");
+  // a coding agent fetching the .md with curl is "other"; Googlebot on the .md and a browser on the page are not AI reads
+  await as("/p/alpha.md", "curl/8.7.1"); await as("/p/alpha.md", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"); await as("/p/alpha", "Mozilla/5.0 (Macintosh)");
+  // Perplexity-User says no "bot": its click on Open and its view are still not counted
+  const go = await as("/go/alpha", PPLX);
+  assert.equal(go.status, 302);
+  await call(new Request(`${ORIGIN}/api/view`, { method: "POST", body: JSON.stringify({ slug: "alpha" }), headers: { Origin: ORIGIN, "Content-Type": "application/json", "User-Agent": PPLX, "CF-Connecting-IP": "203.0.113.9" } }));
+  assert.equal(sql("SELECT COUNT(*) AS n FROM clicks")[0].n, 0);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM views")[0].n, 0);
+  // search_projects over MCP: every project it returns was seen by an agent, once per connection and day
+  const rpc = () => as("/mcp", "node", "203.0.113.10", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_projects", arguments: { query: "pictures" } } }), headers: { "Content-Type": "application/json", Accept: "application/json" } });
+  assert.equal((await (await rpc()).json()).result.structuredContent.total, 2);
+  await rpc();
+  const day = new Date().toISOString().slice(0, 10);
+  assert.deepEqual(sql("SELECT slug, who, n FROM ai_reads WHERE day = ? ORDER BY slug, who", day),
+    [{ slug: "alpha", who: "chatgpt", n: 1 }, { slug: "alpha", who: "claude", n: 2 }, { slug: "alpha", who: "mcp", n: 1 }, { slug: "alpha", who: "other", n: 1 }, { slug: "beta", who: "mcp", n: 1 }]);
+  const a = (await (await get("/api/projects")).json()).projects.find(p => p.slug === "alpha");
+  assert.equal(a.views_7d, 0);
+  assert.equal(a.buzz, 0);
+  // the maker sees them in the kit, the most first, with the total
+  const html = (await (await get("/api/kit/alpha", ana)).json()).html;
+  assert.match(html, /AI assistants that read it.*Read 5 times by AI assistants.*Claude<b>2<\/b>/s);
+  assert.match(html, /AI agents \(MCP\)<\/span><b>1<\/b>/);
+  assert.match(html, /data-vi="AI đã đọc 5 lần/);
+  // a listing nobody's AI has read shows no empty block
+  const bo = await user(2, "bo"); project("gamma", { owner: 2 });
+  assert.doesNotMatch((await (await get("/api/kit/gamma", bo)).json()).html, /AI assistants that read it/);
+});
+
+test("aiReader names the assistant and tells a person's question from a crawler", async () => {
+  const { aiReader } = await import("../src/ai.js");
+  assert.deepEqual(aiReader("Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)"), { who: "chatgpt", asked: true });
+  assert.deepEqual(aiReader("Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"), { who: "claude", asked: false });
+  assert.deepEqual(aiReader("meta-externalfetcher/1.1"), { who: "meta", asked: true });
+  assert.equal(aiReader("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"), null);
+  assert.equal(aiReader("python-httpx/0.27"), null); // only on a .md twin is an unnamed client an AI tool
+  assert.deepEqual(aiReader("python-httpx/0.27", true), { who: "other", asked: true });
+  assert.equal(aiReader("Slackbot-LinkExpanding 1.0", true), null);
+  assert.equal(aiReader("", true), null);
+});
+
 // ---------- the embed card ----------
 
 test("the embed card can be framed anywhere and runs no script", async () => {

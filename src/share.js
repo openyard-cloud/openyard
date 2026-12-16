@@ -6,6 +6,7 @@
 // link it hands out carries ?ref=<where> (REFS), which the project page counts per day (the refs
 // table) for the maker to see. It is never part of Trending, and nothing personal goes in a ref.
 import { ORIGIN, esc, en, vi, t, ic, I, ARROW, initials, logoClass } from "./pages.js";
+import { AI_NAME } from "./ai.js";
 
 // ---------- links ----------
 export const NETWORKS = [
@@ -123,8 +124,10 @@ const REF_NAME = { x: "X", facebook: "Facebook", linkedin: "LinkedIn", reddit: "
 const copyBtn = (text, label = ["Copy", "Chép"], cls = "") => `<button class="k-btn${cls}" type="button" data-copy="${esc(text)}">${ic(I.copy)}${t(...label)}</button>`;
 
 /** The share kit as HTML with its own styles: works on site pages and on the static submit page.
- * `top` best frozen top-3 rank, `live` this week's live rank (or null), `refs` [{ ref, n }] of the last 30 days. */
-export function kitHtml(p, { top = null, live = null, refs = [], lang = "en", where = "page" } = {}) {
+ * `top` best frozen top-3 rank, `live` this week's live rank (or null), `refs` [{ ref, n }] and `ai` [{ who, n }]
+ * (AI reads, src/ai.js) of the last 30 days. */
+export function kitHtml(p, { top = null, live = null, refs = [], ai = [], lang = "en", where = "page" } = {}) {
+  const aiTotal = ai.reduce((a, r) => a + +r.n, 0);
   const sn = snippets(p, top), nets = l => shareLinks(p, l).map(n => `<a class="k-net" style="--nc:${n.color}" href="${esc(n.href)}" target="_blank" rel="noopener"${n.linkOnly ? " data-copyfirst" : ""}><i aria-hidden="true">${esc(n.mark)}</i>${esc(n.label)}</a>`).join("");
   const text = l => `<p class="k-text" data-for="${l}">${esc(post(p, l))}\n<span>${esc(pageUrl(p.slug, "post"))}</span></p>`;
   const snip = (label, s) => `<div class="k-snip"><div><img src="${esc(s.img.slice(ORIGIN.length))}" alt="" height="20">${t(...label)}</div>
@@ -146,6 +149,9 @@ export function kitHtml(p, { top = null, live = null, refs = [], lang = "en", wh
     <div class="k-snip"><div>${t("A small card for your website. It runs no script on your page.", "Một thẻ nhỏ cho trang web của bạn. Không chạy script nào trên trang của bạn.")}</div>
       <div class="k-embed">${sn.embed.replace(`src="${ORIGIN}/embed/`, `src="/embed/`)}</div><div class="k-code"><code>${esc(sn.embed)}</code>${copyBtn(sn.embed, ["HTML", "HTML"])}</div></div>
   </details>
+  ${ai.length ? `<div class="k-more" style="padding-top:12px"><span class="k-eye">${t("AI assistants that read it, last 30 days", "AI đã đọc dự án, 30 ngày qua")}</span>
+    <p class="k-tip" style="margin:6px 0 0">${t(`Read ${aiTotal} ${aiTotal === 1 ? "time" : "times"} by AI assistants, often because someone asked one about projects like yours. Not counted in views or Trending.`, `AI đã đọc ${aiTotal} lần, thường vì có người hỏi nó về những dự án giống của bạn. Không tính vào lượt xem hay mục Đang lên.`)}</p>
+    <div class="k-refs">${ai.map(r => { const nm = AI_NAME[r.who] || r.who; return `<span>${Array.isArray(nm) ? t(...nm) : esc(nm)}<b>${+r.n}</b></span>`; }).join("")}</div></div>` : ""}
   ${refs.length ? `<div class="k-more" style="padding-top:12px"><span class="k-eye">${t("Visits from shared links, last 30 days", "Lượt ghé từ link chia sẻ, 30 ngày qua")}</span><div class="k-refs">${refs.map(r => { const nm = REF_NAME[r.ref] || r.ref; return `<span>${Array.isArray(nm) ? t(...nm) : esc(nm)}<b>${+r.n}</b></span>`; }).join("")}</div></div>` : ""}
 </section>`;
 }
