@@ -164,7 +164,7 @@ const TOP_CSS = `
 `;
 
 const stat = (icon, n, label) => `<span title="${esc(label[0])}" data-vi-title="${esc(label[1])}">${ic(icon)}<b>${+n || 0}</b></span>`;
-const why = r => `<span class="why">${stat(I.heart, r.likes, ["likes this week", "lượt thích tuần này"])}${stat(I.talk, r.talk, ["people commenting", "người bình luận"])}${stat(I.eye, (r.views || 0) + (r.clicks || 0), ["visits this week", "lượt ghé tuần này"])}${r.stars ? stat(I.star, r.stars, ["new stars", "sao mới"]) : ""}<span class="scr" title="Score" data-vi-title="Điểm">${r.score}</span></span>`;
+const why = r => `<span class="why">${stat(I.heart, r.likes, ["likes this week", "lượt thích tuần này"])}${stat(I.talk, r.talk, ["people commenting", "người bình luận"])}${stat(I.eye, (r.views || 0) + (r.clicks || 0), ["visits this week", "lượt ghé tuần này"])}${r.stars ? `<span title="New GitHub stars this week" data-vi-title="Sao GitHub mới trong tuần">${ic(I.star)}<b>+${+r.stars}</b></span>` : ""}<span class="scr" title="Score" data-vi-title="Điểm">${r.score}</span></span>`;
 
 /** The page for one week. `ranks` are rankWeek() or top_ranks rows; `bySlug` the visible projects
  * (toApi in worker.js) to show their logos and taglines; `isLive` while the week runs. */
@@ -190,13 +190,13 @@ export function topPage({ w, ranks, isLive, bySlug, site, now = Date.now(), prev
     : `<span class="state"><i></i>${t("Final: these ranks never change", "Đã chốt: thứ hạng này không đổi nữa")}</span>`;
   const nav = `<div class="wk up" style="--d:4">${prev ? `<a class="prev" href="/top/${prev.key}">${ARROW}${esc(prev.key)}</a>` : ""}${state}${next ? `<a class="next" href="/top/${next.key}">${esc(next.key)}${ARROW}</a>` : ""}</div>`;
   const body = `${hero(`${ic(I.star)} ${t("Top of the week", "Top tuần")} · ${esc(w.key)}`, t(isLive ? "This week's top 10" : "The week's top 10", isLive ? "Top 10 tuần này" : "Top 10 của tuần"),
-    t(`${enL}. The free projects people liked, talked about and opened most, by the same signals as Trending.`, `${viL}. Những dự án miễn phí được thích, được bàn và được mở nhiều nhất, tính theo cùng cách với mục Đang lên.`), nav)}
+    t(`${enL}. The free projects people liked, talked about and opened most, by the same signals as Trending. Every number on this page counts that week only.`, `${viL}. Những dự án miễn phí được thích, được bàn và được mở nhiều nhất, tính theo cùng cách với mục Đang lên. Mọi con số ở đây chỉ tính trong tuần đó.`), nav)}
 <div class="wrap">
   ${rows.length ? `<div class="pod">${podium.map(card).join("")}</div>
   ${rest.length ? `<ol class="rk10 reveal" start="4">${rest.map(row).join("")}</ol>` : ""}`
     : `<div class="empty3 reveal"><b>${t(isLive ? "Nothing ranked yet this week" : "Nobody was ranked that week", isLive ? "Tuần này chưa có ai xếp hạng" : "Tuần đó không có ai xếp hạng")}</b>${t("Like a project, leave a comment or open one you want to try: that is what counts.", "Thích một dự án, để lại bình luận hay mở thử một dự án: đó là những gì được tính.")}</div>`}
   <section class="tsec"><h2 class="reveal">${t("How the week is ranked", "Cách xếp hạng tuần")}</h2>
-    <p class="sub reveal">${t("Only what happened on OpenYard that week. A project needs some activity to be ranked; the boost new listings get in Trending does not count here.", "Chỉ tính những gì diễn ra trên OpenYard trong tuần đó. Dự án cần có hoạt động mới được xếp hạng; điểm cộng cho dự án mới ở mục Đang lên không tính ở đây.")}</p>
+    <p class="sub reveal">${t("Only that week counts: likes, comments and visits on OpenYard, and new GitHub stars. A project needs some activity to be ranked; the boost new listings get in Trending does not count here.", "Chỉ tính trong tuần đó: lượt thích, bình luận, lượt ghé trên OpenYard và sao GitHub mới. Dự án cần có hoạt động mới được xếp hạng; điểm cộng cho dự án mới ở mục Đang lên không tính ở đây.")}</p>
     <div class="how3">${[["2", ["points for each like", "điểm cho mỗi lượt thích"]], ["2", ["for each person who comments", "cho mỗi người bình luận"]], ["0.5", ["for each visit, page views at most 6", "cho mỗi lượt ghé, lượt xem tối đa 6"]], ["2", ["for each new GitHub star, at most 6", "cho mỗi sao GitHub mới, tối đa 6"]]].map(([n, l], i) => `<div class="reveal" style="--d:${i}"><b>${n}</b><span>${t(...l)}</span></div>`).join("")}</div></section>
   <section class="tsec"><h2 class="reveal">${t("Made it to a top 3?", "Lọt top 3?")}</h2>
     <p class="sub reveal">${t("Projects in a frozen week's top 3 get an award badge for their README or site, and their makers hear about it by email. Every project also has a badge with its likes.", "Dự án lọt top 3 của một tuần đã chốt được nhận huy hiệu để gắn vào README hay trang web, và người làm được báo qua email. Dự án nào cũng có huy hiệu hiện số lượt thích.")}</p>
