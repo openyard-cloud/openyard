@@ -989,6 +989,37 @@ li{list-style:none;border-top:1px solid #8884;padding:14px 0}ul{padding:0}b a{co
   <textarea readonly onclick="this.select()">${esc(note(r))}</textarea></li>`).join("") || "<li>Nothing yet.</li>"}</ul></body></html>`;
 }
 
+/** /admin/agents (OY-7): who listed each new project, and whether an agent gave back after. */
+export function agentsAdminPage(rows, { d7, d30 }, now = Date.now(), hours = 24) {
+  const ago = ms => { const m = Math.round((now - ms) / 60000); return m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.round(m / 60)} giờ trước` : `${Math.round(m / 1440)} ngày trước`; };
+  const how = r => r.via === "agent-token" ? ["Agent, dùng token", "ag"] : r.via === "agent-claim" ? ["Agent soạn nháp, người bấm đăng", "ag"] : r.via === "form" ? ["Người, điền form", "me"] : ["Không rõ (trước khi có ghi nhận)", "na"];
+  const open = r => r.created_at > now - hours * 3600000;
+  const gave = r => {
+    if (!r.via?.startsWith("agent")) return "";
+    if (!r.liked.length && !r.comments.length) return `<div class="gb no">${r.via === "agent-claim"
+      ? "Chưa thích, chưa bình luận. Đăng bằng bản nháp nên agent không có token để làm việc này."
+      : open(r) ? `Chưa thích, chưa bình luận (còn ${Math.max(1, Math.ceil((r.created_at + hours * 3600000 - now) / 3600000))} giờ để theo dõi).` : `Không thích, không bình luận dự án nào trong ${hours} giờ sau khi đăng.`}</div>`;
+    return `<div class="gb yes"><b>Có góp sức:</b> ${r.liked.length} lượt thích${r.liked.length ? ` (${r.liked.map(l => `<a href="/p/${esc(l.slug)}">${esc(l.name || l.slug)}</a>`).join(", ")})` : ""}, ${r.comments.length} bình luận
+      ${r.comments.map(c => `<blockquote><a href="/p/${esc(c.slug)}#c${c.id}">${esc(c.name || c.slug)}</a> · ${esc(c.agent)}<br>${esc(c.body)}</blockquote>`).join("")}</div>`;
+  };
+  const card = (label, d) => `<div class="st"><h2>${label}</h2><dl>
+    <dt>Dự án mới</dt><dd>${d.all}</dd><dt>Người đăng bằng form</dt><dd>${d.form}</dd><dt>Agent đăng</dt><dd>${d.agent} <small>(${d.token} bằng token)</small></dd>
+    <dt>Agent có góp sức sau khi đăng</dt><dd>${d.gave} / ${d.agent}</dd><dt>Lượt thích qua agent</dt><dd>${d.likes}</dd><dt>Bình luận qua agent</dt><dd>${d.comments}</dd></dl></div>`;
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Agent · OpenYard</title>
+<style>:root{--mu:#777;--ln:#8883}body{font:15px/1.5 Inter,system-ui,sans-serif;margin:0;padding:24px 16px;max-width:900px;margin-inline:auto;color:#111;background:#fff}@media (prefers-color-scheme:dark){body{color:#eee;background:#111}}
+h1{font-size:22px;margin:0 0 4px}p.l{color:var(--mu);margin:0 0 20px}a{color:inherit}
+.sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-bottom:24px}.st{border:1px solid var(--ln);border-radius:14px;padding:14px 16px}.st h2{font-size:15px;margin:0 0 8px}
+dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0;font-size:14px}dt{color:var(--mu)}dd{margin:0;text-align:right;font-weight:600}dd small{font-weight:400;color:var(--mu)}
+ul{padding:0;margin:0}li{list-style:none;border-top:1px solid var(--ln);padding:14px 0}.m{color:var(--mu);font-size:13px}
+.v{font-size:12px;padding:1px 9px;border-radius:99px;margin-left:8px;border:1px solid var(--ln)}.v.ag{background:#7c9cff22;border-color:#7c9cff88}.v.me{background:#2f9e4422;border-color:#2f9e4488}
+.gb{margin-top:8px;font-size:14px;padding:8px 12px;border-radius:10px}.gb.yes{background:#2f9e4418}.gb.no{background:#f59f0018}
+blockquote{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--ln);font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>
+<h1>Dự án mới: người hay agent?</h1><p class="l">Mỗi dự án mới nhất, ai đăng, và nếu là agent thì trong ${hours} giờ sau đó agent của tài khoản ấy có thích hay bình luận dự án khác không.</p>
+<div class="sts">${card("7 ngày qua", d7)}${card("30 ngày qua", d30)}</div>
+<ul>${rows.map(r => { const [h, c] = how(r); return `<li><b><a href="/p/${esc(r.slug)}">${esc(r.name)}</a></b><span class="v ${c}">${esc(h)}${r.agent ? ` · ${esc(r.agent)}` : ""}</span>${r.hidden ? '<span class="v">đã ẩn</span>' : ""}
+  <div class="m">${ago(r.created_at)}${r.login ? ` · @${esc(r.login)}` : ""}</div>${gave(r)}</li>`; }).join("") || "<li>Chưa có gì.</li>"}</ul></body></html>`;
+}
+
 export function checkPage({ ref, row, listed = null, recent = [], site, turnstile, now = Date.now() }) {
   const full = ref ? `${ref.owner}/${ref.name}` : "";
   const url = ref ? `${ORIGIN}/check/${full}` : `${ORIGIN}/check`;

@@ -41,7 +41,7 @@
 // The cron trigger refreshes GitHub stats a few repositories at a time.
 import SITE from "../site.config.json" with { type: "json" };
 import { AI_UA, aiReader } from "./ai.js";
-import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
+import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, agentsAdminPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
 import { agentsMd, agentsPage, draftPage, MCP_TOOLS, MCP_INSTRUCTIONS } from "./agents.js";
 import * as mail from "./email.js";
 import { discussPage, topicPage, newTopicPage, DCAT, DCATS, topicPath } from "./discuss.js";
@@ -373,10 +373,10 @@ async function publish(env, ctx, user, src, { ip, via, agent = null, now = Date.
   const image = f.imageFile ? await storeUpload(env, f.imageFile, now) : site.image;
   const edit = token();
   // inserted only if no listing got the same website or repository while this one was being read (a second click in flight)
-  const added = await env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang, url_key, repo_key, via)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24, ?25 ${NOT_LISTED("?23", "?24")}`)
+  const added = await env.DB.prepare(`INSERT INTO projects (slug, name, type, kinds, status, tagline, description, url, repo, license, logo, logo_style, image, color, maintainers, tags, added, edit_hash, created_at, updated_at, owner_id, contact_email, contact_lang, url_key, repo_key, via, agent)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26 ${NOT_LISTED("?23", "?24")}`)
     .bind(slug, f.name, f.type, JSON.stringify(f.kinds), f.status, JSON.stringify(f.tagline), JSON.stringify(f.description), f.url, f.repo, f.license,
-      logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang, keys.url, keys.repo, via).run();
+      logo, f.logoFile ? "tile" : site.logoStyle, image, f.color, JSON.stringify(f.maintainers), JSON.stringify(f.tags), today(now), await sha256(edit), now, user.id, contactEmail, f.lang, keys.url, keys.repo, via, agent).run();
   if (!added.meta.changes) {
     const ours = [logo, image].filter(u => u?.startsWith("/u/")).map(u => u.slice(3));
     if (ours.length) await env.DB.batch(ours.map(id => env.DB.prepare("DELETE FROM uploads WHERE id = ?1").bind(id)));
@@ -1251,6 +1251,33 @@ async function invites(req, env, now) {
   return new Response(invitesPage(results, now), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
 }
 
+// /admin/agents (OY-7): each new listing, by a person (form) or an AI agent (draft or token), and for
+// the agent ones whether that account's agent then liked or commented on other projects (OY-6).
+const GIVE_BACK_HOURS = 24;
+async function agentsAdmin(req, env, now) {
+  if (!isAdmin(env, await currentUser(req, env))) return new Response("Not found.", { status: 404 });
+  const win = GIVE_BACK_HOURS * 3600000;
+  const { results: rows } = await env.DB.prepare(`SELECT p.slug, p.name, p.via, p.agent, p.created_at, p.hidden, p.owner_id, u.login
+    FROM projects p LEFT JOIN users u ON u.id = p.owner_id WHERE p.created_at IS NOT NULL ORDER BY p.created_at DESC LIMIT 60`).all();
+  const since = Math.min(now - 60 * DAY, ...rows.map(r => r.created_at));
+  const { results: said } = await env.DB.prepare(`SELECT c.id, c.user_id, c.slug, c.body, c.agent, c.created_at, q.name FROM comments c LEFT JOIN projects q ON q.slug = c.slug
+    WHERE c.agent IS NOT NULL AND c.deleted = 0 AND c.created_at > ?1 ORDER BY c.created_at`).bind(since).all();
+  const { results: liked } = await env.DB.prepare(`SELECT l.user_id, l.slug, l.agent, l.created_at, q.name FROM likes l LEFT JOIN projects q ON q.slug = l.slug
+    WHERE l.agent IS NOT NULL AND l.created_at > ?1 ORDER BY l.created_at`).bind(since).all();
+  // what the listing's account did through an agent in the hours after it went up
+  const list = rows.map(r => {
+    const after = x => r.owner_id && x.user_id === r.owner_id && x.created_at >= r.created_at && x.created_at <= r.created_at + win;
+    return { ...r, comments: said.filter(after), liked: liked.filter(after) };
+  });
+  const sum = days => {
+    const xs = list.filter(r => r.created_at > now - days * DAY), ag = xs.filter(r => r.via?.startsWith("agent"));
+    return { all: xs.length, form: xs.filter(r => r.via === "form").length, agent: ag.length, token: ag.filter(r => r.via === "agent-token").length,
+      gave: ag.filter(r => r.liked.length || r.comments.length).length,
+      likes: liked.filter(l => l.created_at > now - days * DAY).length, comments: said.filter(c => c.created_at > now - days * DAY).length };
+  };
+  return new Response(agentsAdminPage(list, { d7: sum(7), d30: sum(30) }, now, GIVE_BACK_HOURS), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
+}
+
 const repoRef = v => { const r = parseRepo(String(v || "").replace(/[#?].*$/, "")); return r && { ...r, key: `${r.owner}/${r.name}`.toLowerCase(), full: `${r.owner}/${r.name}` }; };
 
 // Share images. scripts/og.mjs --auto (the og workflow) asks what needs one, renders it with
@@ -1652,6 +1679,7 @@ const worker = {
         return new Response(llmsTxt(await listProjects(env, now), checks, await lastTop(env)), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=600" } });
       }
       if (path === "/admin/invites" && req.method === "GET") return invites(req, env, now);
+      if (path === "/admin/agents" && req.method === "GET") return agentsAdmin(req, env, now);
       if ((m = /^\/check\/([\w.-]+)\/([\w.-]+?)\/?$/.exec(path))) {
         const ref = repoRef(`https://github.com/${m[1]}/${m[2]}`);
         const row = ref && await env.DB.prepare("SELECT * FROM repo_checks WHERE repo_key = ?1").bind(ref.key).first();
