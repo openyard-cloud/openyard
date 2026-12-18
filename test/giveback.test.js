@@ -146,3 +146,21 @@ test("agents.md and llms.txt tell agents how to give back", async () => {
   const llms = await (await call(new Request(`${ORIGIN}/llms.txt`))).text();
   assert.match(llms, /give back/i);
 });
+
+test("/admin/agents: who listed each project, and what the agent did after; admins only", async () => {
+  env.ADMIN_IDS = "9";
+  const now = Date.now();
+  env.DB.sqlite.prepare("INSERT INTO users (id, login, provider, created_at, seen_at) VALUES (9, 'boss', 'github', ?, ?)").run(now, now);
+  env.DB.sqlite.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 9, ?)").run(await sha256("tok-boss"), now + 86400000);
+  const tok = await user(1, "lan");
+  const r = await api("/api/agent/projects", { token: tok, body: { name: "Rice Diary", url: "https://ricediary.app", tagline: "A field notebook", description: "Log planting and harvest, offline.", kinds: ["people"], tags: ["farming"], free: true, email: "lan@example.com", agent: "Claude Code" } });
+  assert.equal(r.status, 201);
+  assert.equal(sql("SELECT via, agent FROM projects WHERE slug = 'rice-diary'").map(x => ({ ...x }))[0].agent, "Claude Code");
+  await api("/api/agent/projects/farm-a/like", { token: tok, body: { agent: "Claude Code" } });
+  await api("/api/agent/projects/farm-b/comments", { token: tok, body: { body: COMMENT, agent: "Claude Code" } });
+  assert.equal((await call(new Request(`${ORIGIN}/admin/agents`))).status, 404);
+  const html = await (await call(new Request(`${ORIGIN}/admin/agents`, { headers: { Cookie: "oy_s=tok-boss" } }))).text();
+  assert.match(html, /Rice Diary<\/a><\/b><span class="v ag">Agent, dùng token · Claude Code/);
+  assert.match(html, /Có góp sức:<\/b> 1 lượt thích \(<a href="\/p\/farm-a">farm-a<\/a>\), 1 bình luận/);
+  assert.match(html, /The README says it works offline/);
+});
