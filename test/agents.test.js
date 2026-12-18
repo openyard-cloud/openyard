@@ -318,7 +318,7 @@ test("MCP: initialize, list the tools, draft a project and search", async () => 
   assert.equal(init.result.serverInfo.name, "openyard");
   assert.equal((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
   const tools = (await (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()).result.tools.map(x => x.name);
-  assert.deepEqual(tools, ["list_project", "check_repo", "search_projects"]);
+  assert.deepEqual(tools, ["list_project", "check_repo", "search_projects", "related_projects", "like_project", "comment_project"]);
   const listed = (await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_project", arguments: project() } })).json()).result;
   assert.equal(listed.isError, false);
   assert.match(listed.structuredContent.claim_url, /\/claim\/d_/);
