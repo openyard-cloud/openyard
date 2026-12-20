@@ -6,6 +6,7 @@
 // /welcome and /settings are private (no-store); the others are cached like every page.
 import { ORIGIN, esc, en, vi, t, ARROW, ic, I, KIND, svg } from "./pages.js";
 import { page, card, hero, band, crumbs } from "./hub.js";
+import { PROMPT } from "./agents.js";
 
 const KINDS = [["people", "#10b981"], ["wild", "#b67cff"], ["dev", "#7c9cff"]];
 const ACC_CSS = `
@@ -112,7 +113,9 @@ export function welcomePage({ user, site, back }) {
 const day = ms => ms ? new Date(ms).toISOString().slice(0, 10) : null;
 const tokenRow = k => `<div class="it tok" data-id="${+k.id}"><div><b>${esc(k.name)}</b><small>${t(`Made ${day(k.created_at)}`, `Tạo ${day(k.created_at)}`)} · ${k.last_used_at ? t(`last used ${day(k.last_used_at)}`, `dùng lần cuối ${day(k.last_used_at)}`) : t("never used", "chưa dùng")}</small></div><div class="row2"><button class="btn sm line" type="button" data-revoke>${t("Revoke", "Thu hồi")}</button></div></div>`;
 const tokensBox = (tokens = []) => `<div class="box reveal" id="tokens"><h2>${t("Tokens for AI agents", "Token cho AI agent")}</h2>
-    <p>${t("A token lets your AI agent publish and update your projects as you, and like and comment on other projects (marked with the agent's name), without this browser.", "Token cho phép AI agent đăng và cập nhật dự án dưới tên bạn, và thích, bình luận dự án khác (có ghi tên agent), không cần trình duyệt này.")} <a href="/agents" style="text-decoration:underline">${t("How it works", "Cách hoạt động")}</a></p>
+    <p>${t("A token lets your AI agent list and update your projects as you, without this browser. It can also like other projects and leave suggestions, up to 20 likes and 5 comments a day, always with its name shown.", "Token cho phép AI agent đăng và cập nhật dự án thay bạn, không cần trình duyệt này. Agent cũng có thể thích dự án khác và để lại góp ý, tối đa 20 lượt thích và 5 bình luận mỗi ngày, luôn có ghi tên agent.")} <a href="/agents" style="text-decoration:underline">${t("How it works", "Cách hoạt động")}</a></p>
+    <div class="aip"><small>${t("Open your project's folder in Claude Code, Codex or Cursor and paste this:", "Mở thư mục dự án trong Claude Code, Codex hay Cursor rồi dán câu này:")}</small>
+      <div class="snip"><code>${esc(PROMPT(ORIGIN))}</code><button class="btn sm line" type="button" data-copy="${esc(PROMPT(ORIGIN))}">${t("Copy", "Chép")}</button></div></div>
     <form class="tokf" id="tokf"><label class="sr" for="tokn">${t("Token name", "Tên token")}</label><input id="tokn" maxlength="40" autocomplete="off" placeholder="Claude Code on my laptop" data-vi-placeholder="Claude Code trên laptop"><button class="btn dark sm" type="submit">${t("Make a token", "Tạo token")}</button></form>
     <p class="msg fine" role="status" style="margin:8px 0 0"></p>
     <div class="newtok" hidden><b>${t("Copy it now. You will not see it again.", "Chép ngay. Bạn sẽ không thấy lại token này.")}</b><div class="snip"><code></code><button class="btn sm line" type="button" data-copytok>${t("Copy", "Chép")}</button></div>
@@ -149,6 +152,7 @@ const TOK_JS = `<script>
     } catch (x) { msg.textContent = x.message; } finally { b.disabled = false; }
   });
   shown.querySelector("[data-copytok]").addEventListener("click", async e => { try { await navigator.clipboard.writeText(shown.querySelector("code").textContent); e.currentTarget.textContent = T("Copied", "Đã chép"); } catch (x) {} });
+  box.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = T("Copied", "Đã chép"); } catch (x) {} }));
 })();
 </script>`;
 const TOK_CSS = `
@@ -158,6 +162,7 @@ const TOK_CSS = `
 .newtok b{display:block;font-size:14.5px}.newtok small{display:block;margin-top:8px;color:var(--muted);font-size:13px}
 .snip{display:flex;gap:8px;align-items:center;margin-top:8px}.snip code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--line2);font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
 .toks{margin-top:14px}.toks:empty{display:none}.toks .it small{display:block}
+.aip{margin:0 0 16px}.aip small{display:block;color:var(--muted);font-size:13px}
 `;
 
 export function settingsPage({ user, site, mine, tokens = [] }) {

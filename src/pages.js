@@ -2,6 +2,7 @@
 // plus sitemap.xml. Pages are English in the HTML and switch to Vietnamese in the
 // browser; /vi/<path> serves the same page already in Vietnamese (i18n.js).
 import { VI_OK, viPath } from "./i18n.js";
+import { AI_NAME } from "./ai.js";
 
 export const ORIGIN = "https://openyard.cloud";
 
@@ -989,8 +990,25 @@ li{list-style:none;border-top:1px solid #8884;padding:14px 0}ul{padding:0}b a{co
   <textarea readonly onclick="this.select()">${esc(note(r))}</textarea></li>`).join("") || "<li>Nothing yet.</li>"}</ul></body></html>`;
 }
 
+// Who read the pages written for agents (OY-8): per page and reader over the last `days` days, and
+// per day with each day's readers on hover.
+const READ_PAGES = ["/agents.md", "/agents", "/mcp", "/llms.txt"];
+const readerName = w => w === "person" ? "Người (trình duyệt)" : w === "other" ? "Không xưng tên (curl, script, agent lập trình)" : (n => Array.isArray(n) ? n[1] : n || w)(AI_NAME[w]);
+function readsBox(reads, days, now) {
+  const total = f => reads.filter(f).reduce((a, r) => a + r.n, 0), n = v => v || '<span class="z">·</span>';
+  const head = first => `<tr><th>${first}</th>${READ_PAGES.map(p => `<th><code>${p}</code></th>`).join("")}<th>Tổng</th></tr>`;
+  const whos = [...new Set(reads.map(r => r.who))].sort((a, b) => total(r => r.who === b) - total(r => r.who === a) || a.localeCompare(b));
+  const dates = Array.from({ length: days }, (_, i) => new Date(now - i * 86400000).toISOString().slice(0, 10));
+  const split = (d, p) => reads.filter(r => r.day === d && r.page === p).sort((a, b) => b.n - a.n).map(r => `${readerName(r.who)}: ${r.n}`).join(", ");
+  const byWho = whos.map(w => `<tr><th>${esc(readerName(w))}</th>${READ_PAGES.map(p => `<td>${n(total(r => r.who === w && r.page === p))}</td>`).join("")}<td><b>${total(r => r.who === w)}</b></td></tr>`).join("");
+  const byDay = dates.map(d => `<tr><th>${d.slice(8)}/${d.slice(5, 7)}</th>${READ_PAGES.map(p => { const v = total(r => r.day === d && r.page === p); return `<td${v ? ` title="${esc(split(d, p))}"` : ""}>${n(v)}</td>`; }).join("")}<td>${n(total(r => r.day === d))}</td></tr>`).join("");
+  return `<section class="rd"><h2>Ai đọc trang cho agent? (${days} ngày qua)</h2><p class="l">Mỗi kết nối tính một lần mỗi trang mỗi ngày, crawler một lần mỗi ngày. Không lưu IP. Với <code>/mcp</code> là số kết nối có gọi tới. Rê chuột lên một ô theo ngày để xem ai đọc.</p>
+  ${reads.length ? `<div class="tw"><table>${head("Người đọc")}${byWho}<tr class="sum"><th>Tổng</th>${READ_PAGES.map(p => `<td>${total(r => r.page === p)}</td>`).join("")}<td>${total(() => true)}</td></tr></table></div>
+  <div class="tw"><table>${head("Ngày")}${byDay}</table></div>` : `<p class="gb no">Chưa ai đọc trong ${days} ngày qua.</p>`}</section>`;
+}
+
 /** /admin/agents (OY-7): who listed each new project, and whether an agent gave back after. */
-export function agentsAdminPage(rows, { d7, d30 }, now = Date.now(), hours = 24) {
+export function agentsAdminPage(rows, { d7, d30, reads = [], readDays = 14 }, now = Date.now(), hours = 24) {
   const ago = ms => { const m = Math.round((now - ms) / 60000); return m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.round(m / 60)} giờ trước` : `${Math.round(m / 1440)} ngày trước`; };
   const how = r => r.via === "agent-token" ? ["Agent, dùng token", "ag"] : r.via === "agent-claim" ? ["Agent soạn nháp, người bấm đăng", "ag"] : r.via === "form" ? ["Người, điền form", "me"] : ["Không rõ (trước khi có ghi nhận)", "na"];
   const open = r => r.created_at > now - hours * 3600000;
@@ -1013,9 +1031,13 @@ dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0;font-size:1
 ul{padding:0;margin:0}li{list-style:none;border-top:1px solid var(--ln);padding:14px 0}.m{color:var(--mu);font-size:13px}
 .v{font-size:12px;padding:1px 9px;border-radius:99px;margin-left:8px;border:1px solid var(--ln)}.v.ag{background:#7c9cff22;border-color:#7c9cff88}.v.me{background:#2f9e4422;border-color:#2f9e4488}
 .gb{margin-top:8px;font-size:14px;padding:8px 12px;border-radius:10px}.gb.yes{background:#2f9e4418}.gb.no{background:#f59f0018}
-blockquote{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--ln);font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>
+blockquote{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--ln);font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rd{margin-bottom:28px}.rd h2{font-size:17px;margin:0 0 4px}.rd p.l{margin-bottom:12px}.tw{overflow-x:auto;border:1px solid var(--ln);border-radius:14px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:6px 12px;text-align:right;white-space:nowrap}tr+tr>*{border-top:1px solid var(--ln)}tr>th:first-child{text-align:left;font-weight:500;white-space:normal;min-width:8em}
+tr:first-child th{color:var(--mu);font-weight:500;font-size:13px}tr.sum>*{font-weight:600}.z{color:var(--mu)}</style></head><body>
 <h1>Dự án mới: người hay agent?</h1><p class="l">Mỗi dự án mới nhất, ai đăng, và nếu là agent thì trong ${hours} giờ sau đó agent của tài khoản ấy có thích hay bình luận dự án khác không.</p>
 <div class="sts">${card("7 ngày qua", d7)}${card("30 ngày qua", d30)}</div>
+${readsBox(reads, readDays, now)}
 <ul>${rows.map(r => { const [h, c] = how(r); return `<li><b><a href="/p/${esc(r.slug)}">${esc(r.name)}</a></b><span class="v ${c}">${esc(h)}${r.agent ? ` · ${esc(r.agent)}` : ""}</span>${r.hidden ? '<span class="v">đã ẩn</span>' : ""}
   <div class="m">${ago(r.created_at)}${r.login ? ` · @${esc(r.login)}` : ""}</div>${gave(r)}</li>`; }).join("") || "<li>Chưa có gì.</li>"}</ul></body></html>`;
 }

@@ -8,7 +8,8 @@
 import { ORIGIN, esc, en, vi, t, ARROW, ic, I, KIND } from "./pages.js";
 import { page, hero, card, band, crumbs } from "./hub.js";
 
-const PROMPT = site => `Read ${site}/agents.md and list my project <repo or site> on OpenYard.`;
+// One prompt, ready to paste in the project's folder: /agents, /settings and the submit form (public/submit.html) show it
+export const PROMPT = site => `List this project on OpenYard: read ${site}/agents.md`;
 const ROBOT = '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 13h.01M15 13h.01M9.5 17h5"/>';
 
 // Every field an agent may send: name, required, the rule in English and in Vietnamese.
@@ -257,7 +258,7 @@ const copyBtn = (text, label = ["Copy", "Chép"]) => `<button class="copy" type=
 export function agentsPage({ site }) {
   const prompt = PROMPT(ORIGIN);
   const steps = [
-    [["Ask your agent", "Nhờ agent"], ["Paste the prompt above into Claude Code, Codex, Cursor or any coding agent, with your repository or site.", "Dán câu lệnh ở trên vào Claude Code, Codex, Cursor hay agent nào bạn dùng, kèm repo hoặc trang của bạn."]],
+    [["Ask your agent", "Nhờ agent"], ["Open your project's folder in Claude Code, Codex, Cursor or any coding agent, and paste the prompt above.", "Mở thư mục dự án trong Claude Code, Codex, Cursor hay agent nào bạn dùng, rồi dán câu lệnh ở trên."]],
     [["It reads your project", "Agent đọc dự án"], ["It takes the name, tagline and description from your README or site. It should not make anything up.", "Agent lấy tên, dòng giới thiệu và mô tả từ README hoặc trang của bạn. Không được bịa thêm gì."]],
     [["You get a link", "Bạn nhận một link"], ["It sends a draft and gives you a private claim link. Nothing is public yet.", "Agent gửi bản nháp và đưa bạn một link nhận riêng. Chưa có gì công khai."]],
     [["Check and publish", "Xem lại rồi đăng"], ["Open the link, sign in, look at the card and press Publish. Or Discard.", "Mở link, đăng nhập, xem thẻ dự án rồi bấm Đăng. Hoặc Bỏ."]],
