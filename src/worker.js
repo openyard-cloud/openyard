@@ -40,7 +40,7 @@
 //   GET  /top, /top/<year>-W<week>   the weekly top 10 (top.js); the cron freezes each finished week
 // The cron trigger refreshes GitHub stats a few repositories at a time.
 import SITE from "../site.config.json" with { type: "json" };
-import { AI_UA, aiReader } from "./ai.js";
+import { AI_UA, aiReader, agentPageReader } from "./ai.js";
 import { ORIGIN, FOOTER_CSS, siteFooter, projectPage, sitemap, badge, checkPage, invitesPage, agentsAdminPage, checkMarkdown, checkReport, projectMarkdown, llmsTxt, en, vi } from "./pages.js";
 import { agentsMd, agentsPage, draftPage, MCP_TOOLS, MCP_INSTRUCTIONS } from "./agents.js";
 import * as mail from "./email.js";
@@ -441,6 +441,17 @@ async function aiRead(env, req, slugs, reader, now) {
     const r = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(await sha256(`${ip}|${reader.who}|${slug}|${day}|openyard-ai`), now).run();
     if (r.meta.changes) await env.DB.prepare("INSERT INTO ai_reads (slug, day, who, n) VALUES (?1, ?2, ?3, 1) ON CONFLICT (slug, day, who) DO UPDATE SET n = n + 1").bind(slug, day, reader.who).run();
   }
+}
+
+// Reads of the pages written for agents (OY-8): /agents.md, /agents, /llms.txt and calls to /mcp, by
+// AI (ai.js), person or unnamed client, for /admin/agents. Deduplicated like AI reads: once per
+// connection, page and day, a crawler once per page and day; only the hash is kept, for two days.
+async function pageRead(env, req, page, now) {
+  const reader = agentPageReader(req.headers.get("User-Agent"));
+  if (!reader) return;
+  const day = today(now), ip = reader.asked ? req.headers.get("CF-Connecting-IP") || "0" : "";
+  const r = await env.DB.prepare("INSERT INTO view_seen (hash, created_at) VALUES (?1, ?2) ON CONFLICT DO NOTHING").bind(await sha256(`${ip}|${reader.who}|${page}|${day}|openyard-page`), now).run();
+  if (r.meta.changes) await env.DB.prepare("INSERT INTO agent_page_reads (page, day, who, n) VALUES (?1, ?2, ?3, 1) ON CONFLICT (page, day, who) DO UPDATE SET n = n + 1").bind(page, day, reader.who).run();
 }
 
 async function authorize(env, slug, tok, user) {
@@ -1253,7 +1264,7 @@ async function invites(req, env, now) {
 
 // /admin/agents (OY-7): each new listing, by a person (form) or an AI agent (draft or token), and for
 // the agent ones whether that account's agent then liked or commented on other projects (OY-6).
-const GIVE_BACK_HOURS = 24;
+const GIVE_BACK_HOURS = 24, READ_DAYS = 14;
 async function agentsAdmin(req, env, now) {
   if (!isAdmin(env, await currentUser(req, env))) return new Response("Not found.", { status: 404 });
   const win = GIVE_BACK_HOURS * 3600000;
@@ -1275,7 +1286,9 @@ async function agentsAdmin(req, env, now) {
       gave: ag.filter(r => r.liked.length || r.comments.length).length,
       likes: liked.filter(l => l.created_at > now - days * DAY).length, comments: said.filter(c => c.created_at > now - days * DAY).length };
   };
-  return new Response(agentsAdminPage(list, { d7: sum(7), d30: sum(30) }, now, GIVE_BACK_HOURS), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
+  // who read the pages written for agents (OY-8), the last 14 days
+  const { results: reads } = await env.DB.prepare("SELECT page, day, who, n FROM agent_page_reads WHERE day >= ?1").bind(today(now - (READ_DAYS - 1) * DAY)).all();
+  return new Response(agentsAdminPage(list, { d7: sum(7), d30: sum(30), reads, readDays: READ_DAYS }, now, GIVE_BACK_HOURS), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
 }
 
 const repoRef = v => { const r = parseRepo(String(v || "").replace(/[#?].*$/, "")); return r && { ...r, key: `${r.owner}/${r.name}`.toLowerCase(), full: `${r.owner}/${r.name}` }; };
@@ -1488,6 +1501,10 @@ const worker = {
       if (path === "/api/tokens" && req.method === "POST") return apiTokens(req, env, url);
       if ((am = /^\/api\/tokens\/(\d+)$/.exec(path)) && req.method === "DELETE") return apiTokens(req, env, url, +am[1]);
       if ((am = /^\/claim\/(d_[^/]+)$/.exec(path)) && (req.method === "GET" || req.method === "HEAD")) return claimDraft(req, env, am[1], now);
+      // the pages written for agents: who reads them (OY-8), never in the way of the answer
+      const pageSeen = page => ctx.waitUntil(pageRead(env, req, page, now).catch(e => console.error("page read", e)));
+      if (path === "/agents.md" && req.method === "GET") pageSeen("/agents.md");
+      if (path === "/mcp" && req.method === "POST") pageSeen("/mcp");
       if (path === "/agents.md") return new Response(agentsMd(url.origin), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "public, max-age=600" } });
       if (path === "/mcp") return mcp(req, env, ctx, url);
       if (path === "/ph.js") return clientScript(env);
@@ -1664,7 +1681,10 @@ const worker = {
           WHERE c.user_id = ?1 AND c.deleted = 0 AND p.hidden = 0 ORDER BY c.created_at DESC LIMIT 8`).bind(person.id).all()).results : [];
         return new Response(profilePage({ login: person ? person.login : made[0].maintainers.find(x => x.toLowerCase() === m[1].toLowerCase()), person, made, talk, site: SITE, now }), { headers: HTML });
       }
-      if (path === "/agents" || path === "/agents/") return new Response(agentsPage({ site: SITE }), { headers: HTML });
+      if (path === "/agents" || path === "/agents/") {
+        if (req.method === "GET") pageSeen("/agents");
+        return new Response(agentsPage({ site: SITE }), { headers: HTML });
+      }
       if ((m = /^\/([a-z-]+)\/?$/.exec(path)) && (CAT[m[1]] || m[1] === "about" || m[1] === "community")) {
         const all = await listProjects(env, now), args = { all, site: SITE, slug: m[1], pulse: CAT[m[1]] ? await pulse(env, now) : null };
         return new Response(m[1] === "about" ? aboutPage(args) : m[1] === "community" ? communityPage(args) : listPage(args), { headers: HTML });
@@ -1675,6 +1695,7 @@ const worker = {
         return new Response(listPage({ all: await listProjects(env, now), site: SITE, slug: "projects" }).replace("<head>", '<head>\n<meta name="robots" content="noindex">'), { status: 404, headers: HTML });
       }
       if (path === "/llms.txt") {
+        if (req.method === "GET") pageSeen("/llms.txt");
         const checks = (await env.DB.prepare("SELECT repo, verdict FROM repo_checks WHERE status = 'done' ORDER BY scanned_at DESC LIMIT 50").all()).results;
         return new Response(llmsTxt(await listProjects(env, now), checks, await lastTop(env)), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=600" } });
       }

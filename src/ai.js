@@ -34,6 +34,21 @@ export function aiReader(ua, md = false) {
   return null;
 }
 
+// A real browser says Mozilla/5.0 (…) and names its engine; the rest (curl, node, python, Go…) do not
+const BROWSER = /^Mozilla\/5\.0 \([^)]*\).*\b(Firefox|Chrome|Safari|Edg)\//;
+const BOT = /bot\b|bot\/|crawl|spider|slurp|headless/i;
+
+/** Who fetched a page written for agents (/agents.md, /agents, /llms.txt, /mcp; OY-8): an AI named
+ * above, "person" for a browser, "other" for a client that gives no name (curl, a coding agent's
+ * HTTP library), or null for search engines, link previews and monitors, which are not counted. */
+export function agentPageReader(ua) {
+  ua = ua || "";
+  const ai = aiReader(ua);
+  if (ai) return ai;
+  if (NOT_AI.test(ua) || BOT.test(ua)) return null;
+  return { who: BROWSER.test(ua) ? "person" : "other", asked: true };
+}
+
 /** Names for the share kit; [en, vi] where they need translating. */
 export const AI_NAME = { chatgpt: "ChatGPT", claude: "Claude", perplexity: "Perplexity", meta: "Meta AI", mistral: "Mistral", duckassist: "DuckDuckGo AI", you: "You.com",
   amazon: "Amazon", bytedance: "ByteDance", cohere: "Cohere", commoncrawl: "Common Crawl", mcp: ["AI agents (MCP)", "Agent AI (MCP)"], other: ["Other AI tools", "Công cụ AI khác"] };
