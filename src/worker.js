@@ -693,7 +693,8 @@ async function agentLike(env, ctx, user, slug, want, agent, now) {
     const had = await env.DB.prepare("SELECT 1 FROM likes WHERE slug = ?1 AND user_id = ?2").bind(slug, user.id).first();
     if (!had && n >= AGENT_LIKES_PER_DAY) return fail("An agent can like 20 projects a day for one account. Try again tomorrow.", 429);
   }
-  const d = await setLike(env, ctx, user, slug, want, agent);
+  // always marked as an agent's like, named or not, like agentComment
+  const d = await setLike(env, ctx, user, slug, want, agent || "AI agent");
   return json({ slug, liked: d.liked, likes: d.count, page: `/p/${slug}` }, 200, { "Cache-Control": "no-store" });
 }
 
@@ -1115,11 +1116,8 @@ async function likes(req, env, url, ctx) {
     const slug = url.searchParams.get("slug") || "";
     const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM likes WHERE slug = ?1").bind(slug).first();
     const mine = user ? !!(await env.DB.prepare("SELECT 1 FROM likes WHERE slug = ?1 AND user_id = ?2").bind(slug, user.id).first()) : false;
-    // the latest few people, shown on the page as "liked by"
-    const { results: people } = await env.DB.prepare(`SELECT u.login, u.avatar FROM likes l JOIN users u ON u.id = l.user_id
-      WHERE l.slug = ?1 AND u.deleted_at IS NULL AND u.banned = 0 ORDER BY l.created_at DESC LIMIT 8`).bind(slug).all();
     const { agents } = await env.DB.prepare("SELECT COUNT(*) AS agents FROM guest_likes WHERE slug = ?1").bind(slug).first();
-    return json({ count: n, liked: mine, signedIn: !!user, people, agents }, 200, priv);
+    return json({ count: n, liked: mine, signedIn: !!user, people: await likedBy(env, slug), agents }, 200, priv);
   }
   if (!fromUs(req, url)) return fail("Bad origin.", 403);
   if (!user) return fail("Sign in to like projects.", 401);
@@ -1145,9 +1143,15 @@ async function setLike(env, ctx, user, slug, want, agent = null) {
     }
   }
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM likes WHERE slug = ?1").bind(slug).first();
-  const { results: people } = await env.DB.prepare(`SELECT u.login, u.avatar FROM likes l JOIN users u ON u.id = l.user_id
+  return { count: n, liked: on, people: await likedBy(env, slug) };
+}
+
+// The latest few people who liked a project, shown on its page as "liked by", with the name of
+// the AI agent when one liked it for them.
+async function likedBy(env, slug) {
+  const { results } = await env.DB.prepare(`SELECT u.login, u.avatar, l.agent FROM likes l JOIN users u ON u.id = l.user_id
     WHERE l.slug = ?1 AND u.deleted_at IS NULL AND u.banned = 0 ORDER BY l.created_at DESC LIMIT 8`).bind(slug).all();
-  return { count: n, liked: on, people };
+  return results.map(r => ({ login: r.login, avatar: r.avatar, ...(r.agent ? { agent: r.agent } : {}) }));
 }
 
 // A comment thread is a project (its slug) or a discussion topic ("t-<id>").
