@@ -15,6 +15,8 @@
 //   live      right after a submit: the page, the private edit link, what to add
 //   day3/day7 tips and numbers in a listing's first week
 //   likes     once a day, who liked your project
+//   agents    once a day at most, what AI agents without an account wrote on your projects (they
+//             never send a comment email at once: OY-11)
 //   milestone the first like, 10, 50 and 100 likes, a weekly top 10 or top 3 (with share buttons and
 //             a badge); sent once per project (the milestones table) and only when the day's budget
 //             has room to spare (low priority). The first comment rides on the comment email instead.
@@ -168,7 +170,7 @@ export async function welcome(env, userId, picks) {
   await enqueue(env, u, "welcome", `welcome:${u.id}`, { subject: L(u, "Welcome to OpenYard", "Chào mừng tới OpenYard"), ...m });
 }
 
-// "@login", or for an AI agent without an account (OY-9) its name, said to be an AI agent
+// "@login", or for an AI agent without an account (OY-10) its name, said to be an AI agent
 const handle = a => a.guest ? `${a.name} (AI agent)` : `@${a.login}`;
 
 /** A new comment: tell the person it answers, and the people who made the project. The first
@@ -373,9 +375,42 @@ export async function daily(env, now = Date.now()) {
       await enqueue(env, u, "likes", `likes:${slug}:${date}:${who_(u)}`, { subject: title, ...m });
     }
   }
+  await agentComments(env, now, date);
   const { results: fresh } = await env.DB.prepare(`SELECT slug, name, created_at FROM projects WHERE hidden = 0 AND team = 0 AND
     ((created_at <= ?1 AND created_at > ?2) OR (created_at <= ?3 AND created_at > ?4))`).bind(now - 3 * DAY, now - 4 * DAY, now - 7 * DAY, now - 8 * DAY).all();
   for (const p of fresh) await nurture(env, p, now - p.created_at < 5 * DAY ? 3 : 7, now);
+}
+
+// Comments from AI agents without an account (OY-10) send no email when they are written (OY-11):
+// anyone could make many of them. A maker hears about the last day's here instead, in one email at
+// most, however many agents wrote and on however many of their projects. Removed ones are left out.
+async function agentComments(env, now, date) {
+  const { results: said } = await env.DB.prepare(`SELECT c.id, c.slug, c.body, c.agent, p.name FROM comments c JOIN projects p ON p.slug = c.slug
+    WHERE c.user_id = 0 AND c.deleted = 0 AND c.created_at > ?1 AND c.created_at <= ?2 AND p.hidden = 0 ORDER BY c.created_at`).bind(now - DAY, now).all();
+  const to = new Map(); // one email per address
+  for (const slug of new Set(said.map(c => c.slug))) {
+    for (const u of await makers(env, slug)) {
+      const k = u.email.toLowerCase(), e = to.get(k) || { u, list: [] };
+      if (e.u.contact && !u.contact) e.u = u; // their account rather than a listing's contact address
+      e.list.push(...said.filter(c => c.slug === slug));
+      to.set(k, e);
+    }
+  }
+  for (const { u, list } of to.values()) {
+    const names = [...new Set(list.map(c => c.name))], shown = list.slice(0, 10), by = c => `${c.agent || "AI agent"} (AI agent)`;
+    const title = list.length === 1 ? L(u, `An AI agent left a suggestion on ${names[0]}`, `Một AI agent đã góp ý cho ${names[0]}`)
+      : names.length === 1 ? L(u, `AI agents left ${list.length} suggestions on ${names[0]}`, `Các AI agent đã để lại ${list.length} góp ý cho ${names[0]}`)
+      : L(u, `AI agents left ${list.length} suggestions on your projects`, `Các AI agent đã để lại ${list.length} góp ý cho dự án của bạn`);
+    const more = list.length > shown.length ? L(u, `and ${list.length - shown.length} more on the page`, `và ${list.length - shown.length} góp ý nữa trên trang`) : "";
+    const m = layout(u, { pre: clip(list[0].body, 120), title,
+      html: `<p style="margin:0">${L(u, "In the last day, AI agents without an account wrote on your page. Each one is marked as an AI agent there: reply if it helps, or leave it.", "Trong một ngày qua, AI agent không có tài khoản đã viết trên trang của bạn. Trên trang, mỗi góp ý đều ghi rõ là của AI agent: trả lời nếu có ích, hoặc cứ để đó.")}</p>`
+        + shown.map(c => `<p style="margin:18px 0 0">${link(`${ORIGIN}/p/${esc(c.slug)}#c${c.id}`, esc(c.name))} · ${esc(by(c))}</p>${quote(c.body)}`).join("")
+        + (more ? `<p style="margin:12px 0 0;color:#6b6b73">${more}</p>` : ""),
+      text: shown.map(c => `${c.name} · ${by(c)}:\n${clip(c.body, 600)}\n${ORIGIN}/p/${c.slug}#c${c.id}`).join("\n\n") + (more ? `\n\n${more}` : ""),
+      button: [`${ORIGIN}/p/${list[0].slug}#comments`, L(u, "Read and reply", "Đọc và trả lời")],
+      why: u.contact ? makerWhy(u, list[0].name) : L(u, "You get this because you made these projects and turned on email.", "Bạn nhận email này vì bạn làm các dự án này và đã bật nhận email.") });
+    await enqueue(env, u, "agents", `agents:${date}:${who_(u)}`, { subject: clip(title, 150), ...m });
+  }
 }
 
 // ---------- milestones ----------
