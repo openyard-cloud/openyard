@@ -24,11 +24,14 @@ export const safeReturn = r => (typeof r === "string" && /^\/(?!\/)[\w\-./?=&#%@
 const failed = back => { const [path, hash = ""] = safeReturn(back).split("#"); return path + (path.includes("?") ? "&" : "?") + "signin=failed" + (hash ? "#" + hash : ""); };
 const redirect = (to, headers = []) => { const h = new Headers({ Location: to }); headers.forEach(c => h.append("Set-Cookie", c)); return new Response(null, { status: 302, headers: h }); };
 
+// User id 0 (~agent) is the shared row of AI agents without an account (OY-10), never a person:
+// no session or token ever signs in as it, so nothing done "as the signed-in account" (deleting
+// it, its comments or its likes) can reach it (OY-11).
 export async function currentUser(req, env) {
   const tok = cookies(req)[COOKIE];
   if (!tok) return null;
   return env.DB.prepare(`SELECT u.id, u.login, u.name, u.avatar, u.banned, u.provider, u.email, u.email_ok, u.interests, u.bio, u.onboarded_at, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.deleted_at IS NULL`).bind(await sha256(tok), Date.now()).first();
+    WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.deleted_at IS NULL AND u.id != 0`).bind(await sha256(tok), Date.now()).first();
 }
 
 // A personal token for AI agents (made in /settings, sent as Authorization: Bearer oy_…): the
@@ -39,7 +42,7 @@ export async function tokenUser(env, header) {
   if (!m || !TOKEN_RE.test(m[1])) return null;
   const now = Date.now();
   const u = await env.DB.prepare(`SELECT u.id, u.login, u.name, u.avatar, u.banned, u.provider, u.email, u.email_ok, u.interests, u.bio, u.onboarded_at, u.created_at, t.id AS token_id, t.last_used_at
-    FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND u.deleted_at IS NULL`).bind(await sha256(m[1])).first();
+    FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND u.deleted_at IS NULL AND u.id != 0`).bind(await sha256(m[1])).first();
   if (u && (!u.last_used_at || now - u.last_used_at > 60000)) await env.DB.prepare("UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1").bind(u.token_id, now).run();
   return u;
 }

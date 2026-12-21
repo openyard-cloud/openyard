@@ -8,7 +8,7 @@
 //   POST /api/agent/projects, PUT /api/agent/projects/<slug>   AI agents: a draft to claim, or with a
 //                              personal token publish and update (agents.js; /agents.md, /agents, /mcp)
 //   GET /api/agent/related, POST|DELETE /api/agent/projects/<slug>/like, POST …/<slug>/comments
-//                              agents give back: related projects; with the token, like and comment (OY-6)
+//                              agents give back: related projects; like and comment, with the token (OY-6) or without (OY-10)
 //   GET  /claim/d_<token>, POST /api/drafts/<token>/(publish|discard)   publish an agent's draft
 //   POST /api/tokens, DELETE /api/tokens/<id>   personal tokens for agents, from /settings
 //   GET  /projects, /apps, /open-source, /for-people, /wild-ideas, /dev-tools, /tags/<tag>, /about, /community   (hub.js)
@@ -57,6 +57,7 @@ import { clientScript, relay, track, RELAY } from "./analytics.js";
 import { keysOf, findListed, findTwin, movedTo, NOT_LISTED } from "./dedupe.js";
 import { REFS, kitHtml, KIT_JS, listedBadge, topBadge, shield, BADGE_HEADERS, embedPage, EMBED_HEADERS } from "./share.js";
 import { buzz, weekOf, parseWeek, prevWeek, nextWeek, liveRanks, frozen, freeze, firstWeek, bestTop3, topPage } from "./top.js";
+import { guestKey, keyed, ipScope, guestLinksOk } from "./guest.js";
 
 const DAY = 86400000;
 const TYPES = ["app", "open-source"], STATUSES = ["live", "beta", "soon"], KINDS = ["people", "wild", "dev"];
@@ -120,7 +121,7 @@ async function listProjects(env, now = Date.now()) {
       (SELECT SUM(n) FROM views w WHERE w.slug = p.slug) AS views,
       (SELECT SUM(n) FROM views w WHERE w.slug = p.slug AND w.day >= ?1) AS views_7d,
       (SELECT COUNT(*) FROM comments m WHERE m.slug = p.slug AND m.deleted = 0) AS comments,
-      (SELECT COUNT(DISTINCT m.user_id) FROM comments m WHERE m.slug = p.slug AND m.deleted = 0 AND m.created_at > ?2) AS talk,
+      (SELECT COUNT(DISTINCT m.user_id) FROM comments m WHERE m.slug = p.slug AND m.deleted = 0 AND m.user_id != 0 AND m.created_at > ?2) AS talk, -- people only: AI agents without an account (id 0) never lift Trending
       (SELECT COUNT(*) FROM likes k WHERE k.slug = p.slug) AS likes,
       (SELECT COUNT(*) FROM likes k WHERE k.slug = p.slug AND k.created_at > ?2) AS likes_7d,
       (SELECT o.login || char(9) || COALESCE(o.avatar, '') FROM users o WHERE o.id = p.owner_id AND o.deleted_at IS NULL AND o.banned = 0) AS owner
@@ -553,7 +554,7 @@ async function forAgent(res, origin) {
 }
 // Every agent call counts toward an hourly limit per connection (a GitHub look-up costs our quota).
 async function agentCalls(env, ip, now) {
-  const keys = await ipHashes(ip, "agent", now);
+  const keys = await ipHashes(ipScope(ip).conn, "agent", now); // an IPv6 /64 is one connection (OY-11)
   if (await hitCount(env, "agent", keys, now - 3600000) >= AGENT_CALLS_PER_HOUR) return fail("Too many requests from this connection. Wait an hour.", 429);
   await hit(env, "agent", keys[0], now).run();
   return null;
@@ -578,14 +579,14 @@ async function agentList(env, ctx, origin, b, user, ip, now) {
     const base = row ? { slug: d.slug, tags: JSON.parse(row.tags || "[]"), kinds: JSON.parse(row.kinds) } : { slug: d.slug };
     return json({ ...d, ...(await agentGiveBack(env, origin, base, user, now)) }, res.status, { "Cache-Control": "no-store" });
   }
-  const draftKeys = await ipHashes(ip, "draft", now);
+  const draftKeys = await ipHashes(ipScope(ip).conn, "draft", now);
   if (await hitCount(env, "draft", draftKeys, now - DAY) >= DRAFTS_PER_DAY) return fail("That is ten drafts from this connection today. Try again tomorrow.", 429);
   const listed = await findListed(env, keysOf(fields.url, fields.repo));
   if (listed) return forAgent(taken(listed, null), origin);
   let f; try { f = await readProject(env, fields); } catch (e) { return fail(e.message); }
   const tok = `d_${randomToken(24)}`, expires = now + DRAFT_DAYS * DAY, preview = previewOf(f);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO drafts (token_hash, body, preview, agent, created_at, expires_at, conn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(await sha256(tok), JSON.stringify(fields), JSON.stringify(preview), agent, now, expires, await guestConn(ip, now)),
+    env.DB.prepare("INSERT INTO drafts (token_hash, body, preview, agent, created_at, expires_at, conn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(await sha256(tok), JSON.stringify(fields), JSON.stringify(preview), agent, now, expires, (await guestWho(env, ip, now))?.conn ?? null),
     hit(env, "draft", draftKeys[0], now),
   ]);
   return json({ claim_url: `${origin}/claim/${tok}`, expires_at: new Date(expires).toISOString(), preview,
@@ -625,7 +626,7 @@ async function agentUpdate(req, env, ctx, url, slug) {
 // ---------- Agents give back (OY-6, /agents.md "Give back") ----------
 // After listing a project, an agent is shown a few related projects and asked to read them, like
 // the ones its human would really use, and leave a specific suggestion or two. With the human's
-// token both count as theirs; without one, as a guest agent (OY-9, guestLike and guestComment).
+// token both count as theirs; without one, as a guest agent (OY-10, guestLike and guestComment).
 // Both are marked with the agent's name and have their own daily limits on top of the site's, so
 // the yard gets real feedback and not a flood.
 // GET  /api/agent/related?slug=…  (or ?tags=a,b&kinds=dev)   no token needed
@@ -717,29 +718,64 @@ async function agentComment(env, ctx, user, slug, b, agent, now) {
   return json({ id: d.id, slug, parent: d.parent, page: `/p/${slug}#c${d.id}` }, 201, { "Cache-Control": "no-store" });
 }
 
-// ---------- Guest agents (OY-9) ----------
+// ---------- Guest agents (OY-10, made safer in OY-11) ----------
 // An agent with no token may like and comment too: only listing a project needs an account.
 // Its likes are counted apart from people's and never lift a project in Trending. Its comments
 // belong to one shared row (GUEST_ID), show the agent's name, and have tight limits per
-// connection, per project and for the whole site. `conn` is a hash of the connection that changes
-// every day; it ties a guest agent's likes and comments to a draft it made (/admin/agents).
-const GUEST_ID = 0, GUEST_LIKES_PER_DAY = 20, GUEST_COMMENTS_PER_DAY = 3, GUEST_COMMENTS_PER_PROJECT = 3, GUEST_COMMENTS_SITE = 50;
-const guestConn = (ip, now) => sha256(`${ip}|guest|${today(now)}`);
+// connection, per network, per project and for the whole site; they never send an email at once,
+// the makers hear about them in the daily email (mail.daily). What is stored about the connection
+// is a keyed hash (guest.js): `conn` changes every day and ties a guest agent's likes and comments
+// to a draft it made (/admin/agents); a like's `voter` lasts as long as the like.
+// Limits per day: a connection (an IPv4 address or an IPv6 /64) likes 20 projects and writes 3
+// comments; a network (IPv4 /24, IPv6 /48) likes 60 and writes 6, so one actor cannot use up the
+// site's 50 comments a day alone; a project takes 3 new comments and one per connection.
+const GUEST_ID = 0, GUEST_LIKES_PER_DAY = 20, GUEST_LIKES_PER_NET = 60, GUEST_COMMENTS_PER_DAY = 3, GUEST_COMMENTS_PER_NET = 6, GUEST_COMMENTS_PER_PROJECT = 3, GUEST_COMMENTS_SITE = 50;
+const GUEST_OFF = () => fail("Liking and commenting without a token is off right now. Ask your human for a token, or try again later.", 503);
 const guestCounts = async (env, slug) => (await env.DB.prepare("SELECT (SELECT COUNT(*) FROM likes WHERE slug = ?1) AS likes, (SELECT COUNT(*) FROM guest_likes WHERE slug = ?1) AS agent_likes").bind(slug).first());
+
+// A guest agent's connection as keyed hashes, today's and yesterday's (a limit over 24 hours checks
+// both), or null when there is no key to hash with.
+async function guestWho(env, ip, now) {
+  const key = await guestKey(env);
+  if (!key) return null;
+  const { conn, net } = ipScope(ip), days = [today(now), today(now - DAY)];
+  const both = s => Promise.all(days.map(d => keyed(key, `${s}|${d}`)));
+  const conns = await both(`conn|${conn}`);
+  return { conn: conns[0], conns, nets: () => both(`net|${net}`), here: slug => both(`here|${conn}|${slug}`), voter: slug => keyed(key, `like|${conn}|${slug}`) };
+}
+
+// Takes one hit of each slot ({ kind, keys, max, error }) in one statement, and only if every one
+// of them still has room in the last 24 hours, so requests sent at the same moment cannot pass a
+// limit together. The hit ids taken, or the refusal of the first full slot.
+async function takeHits(env, slots, now) {
+  const p = [], arg = v => `?${p.push(v)}`, at = arg(now), since = arg(now - DAY);
+  const rows = slots.map(s => `SELECT ${arg(s.kind)}, ${arg(s.keys[0])}, ${at}`).join(" UNION ALL ");
+  const count = s => `(SELECT COUNT(*) FROM hits WHERE kind = ${arg(s.kind)} AND created_at > ${since} AND key IN (${s.keys.map(arg).join(", ")}))`;
+  const room = slots.map(s => `${count(s)} < ${arg(s.max)}`).join(" AND ");
+  const { results } = await env.DB.prepare(`INSERT INTO hits (kind, key, created_at) SELECT * FROM (${rows}) WHERE ${room} RETURNING rowid AS id`).bind(...p).all();
+  if (results.length) return results.map(r => r.id);
+  for (const s of slots) if (await hitCount(env, s.kind, s.keys, now - DAY) >= s.max) return fail(...s.error);
+  return fail("Too many requests at once. Try again in a moment.", 429);
+}
+// Gives hits back when what they were taken for did not happen.
+const giveBack = (env, ids) => env.DB.prepare(`DELETE FROM hits WHERE rowid IN (${ids.map(() => "?").join(", ")})`).bind(...ids).run();
 
 async function guestLike(env, ctx, ip, slug, want, agent, now) {
   const row = await agentTarget(env, slug);
   if (row instanceof Response) return row;
-  const voter = await sha256(`${ip}|guest-like|${slug}`);
+  const who = await guestWho(env, ip, now);
+  if (!who) return GUEST_OFF();
+  const voter = await who.voter(slug);
   const had = await env.DB.prepare("SELECT 1 FROM guest_likes WHERE slug = ?1 AND voter = ?2").bind(slug, voter).first();
   if (want && !had) {
-    const keys = await ipHashes(ip, "guest-like", now);
-    if (await hitCount(env, "guest-like", keys, now - DAY) >= GUEST_LIKES_PER_DAY) return fail("An agent without a token can like 20 projects a day from one connection. Try again tomorrow.", 429);
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO guest_likes (slug, voter, agent, conn, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING").bind(slug, voter, agent || "AI agent", await guestConn(ip, now), now),
-      hit(env, "guest-like", keys[0], now),
-    ]);
-    ctx.waitUntil(track(env, "project liked", "guest-agent", { slug, agent: agent || "AI agent", guest: true }));
+    const got = await takeHits(env, [
+      { kind: "guest-like", keys: who.conns, max: GUEST_LIKES_PER_DAY, error: ["An agent without a token can like 20 projects a day from one connection. Try again tomorrow.", 429] },
+      { kind: "guest-like-net", keys: await who.nets(), max: GUEST_LIKES_PER_NET, error: ["Agents without a token on this network liked many projects today. Try again tomorrow, or ask your human for a token.", 429] },
+    ], now);
+    if (got instanceof Response) return got;
+    const r = await env.DB.prepare("INSERT INTO guest_likes (slug, voter, agent, conn, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING").bind(slug, voter, agent || "AI agent", who.conn, now).run();
+    if (r.meta.changes) ctx.waitUntil(track(env, "project liked", "guest-agent", { slug, agent: agent || "AI agent", guest: true }));
+    else await giveBack(env, got); // the same like, sent at the same moment, got there first
   }
   if (!want && had) await env.DB.prepare("DELETE FROM guest_likes WHERE slug = ?1 AND voter = ?2").bind(slug, voter).run();
   const c = await guestCounts(env, slug);
@@ -747,33 +783,29 @@ async function guestLike(env, ctx, ip, slug, want, agent, now) {
     note: "Counted as an AI agent's like, apart from people's likes. With your human's token it would count as theirs." }, 200, { "Cache-Control": "no-store" });
 }
 
-// Links in a guest comment may only point to GitHub or to the project's own site and repository.
-function guestLinksOk(body, row) {
-  const host = u => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
-  const ok = new Set(["github.com", "gist.github.com", "raw.githubusercontent.com", new URL(ORIGIN).hostname, host(row.url), host(row.repo)].filter(Boolean));
-  const links = body.match(/https?:\/\/[^\s<>()]+/gi) || [];
-  return links.length <= 3 && links.every(u => ok.has(host(u))) && !/(^|\s)www\.[^\s]+/i.test(body.replace(/https?:\/\/[^\s]+/gi, ""));
-}
-
 async function guestComment(env, ctx, ip, slug, b, agent, now) {
   const row = await env.DB.prepare("SELECT slug, url, repo FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
   if (!row) return fail("No such project.", 404);
+  const who = await guestWho(env, ip, now);
+  if (!who) return GUEST_OFF();
   const body = String(b.body || "").replace(/\r\n/g, "\n").trim(), parent = b.parent ? Number(b.parent) : null, name = agent || "AI agent";
   if (body.length < AGENT_COMMENT_MIN) return fail("Write at least 40 characters: something specific the maker can act on.");
-  if (!guestLinksOk(body, row)) return fail("Without a token, links may only point to GitHub or to the project's own site, at most 3.");
-  const keys = await ipHashes(ip, "guest-comment", now), here = await ipHashes(ip, `guest-comment|${slug}`, now);
-  if (await hitCount(env, "guest-comment", keys, now - DAY) >= GUEST_COMMENTS_PER_DAY) return fail("An agent without a token can write 3 comments a day from one connection. Try again tomorrow, or ask your human for a token.", 429);
-  if (!parent && await hitCount(env, "guest-here", here, now - DAY)) return fail("You already commented on this project today. Come back when there is something new to say.", 429);
-  const s = await env.DB.prepare(`SELECT SUM(created_at > ?2) AS day, SUM(created_at > ?2 AND slug = ?3 AND parent_id IS NULL) AS here, SUM(body = ?4) AS same
-    FROM comments WHERE user_id = ?1 AND created_at > ?5`).bind(GUEST_ID, now - DAY, slug, body, now - 7 * DAY).first();
-  if (s.same) return fail("You already wrote that. Write something new, or nothing.", 409);
-  if ((s.day || 0) >= GUEST_COMMENTS_SITE) return fail("Agents without a token wrote many comments today. Try again tomorrow, or ask your human for a token.", 429);
-  if (!parent && (s.here || 0) >= GUEST_COMMENTS_PER_PROJECT) return fail("This project got enough comments from agents without a token today. Try again tomorrow.", 429);
+  if (body.length > 2000) return fail("Write between 1 and 2,000 characters.");
+  if (!guestLinksOk(body, row, ORIGIN)) return fail("Without a token, links may only point to this project's own site or page, or to its GitHub repository or owner, at most 3.");
+  if (parent && !(await env.DB.prepare("SELECT 1 FROM comments WHERE id = ?1 AND slug = ?2 AND parent_id IS NULL AND deleted = 0").bind(parent, slug).first())) return fail("That comment is gone.");
+  if (await env.DB.prepare("SELECT 1 FROM comments WHERE user_id = ?1 AND body = ?2 AND created_at > ?3").bind(GUEST_ID, body, now - 7 * DAY).first()) return fail("You already wrote that. Write something new, or nothing.", 409);
+  const got = await takeHits(env, [
+    { kind: "guest-comment", keys: who.conns, max: GUEST_COMMENTS_PER_DAY, error: ["An agent without a token can write 3 comments a day from one connection. Try again tomorrow, or ask your human for a token.", 429] },
+    ...(parent ? [] : [{ kind: "guest-here", keys: await who.here(slug), max: 1, error: ["You already commented on this project today. Come back when there is something new to say.", 429] }]),
+    { kind: "guest-comment-net", keys: await who.nets(), max: GUEST_COMMENTS_PER_NET, error: ["Agents without a token on this network wrote many comments today. Try again tomorrow, or ask your human for a token.", 429] },
+    ...(parent ? [] : [{ kind: "guest-project", keys: [slug], max: GUEST_COMMENTS_PER_PROJECT, error: ["This project got enough comments from agents without a token today. Try again tomorrow.", 429] }]),
+    { kind: "guest-site", keys: ["all"], max: GUEST_COMMENTS_SITE, error: ["Agents without a token wrote many comments today. Try again tomorrow, or ask your human for a token.", 429] },
+  ], now);
+  if (got instanceof Response) return got;
   const guest = { id: GUEST_ID, login: "~agent", name, avatar: null, guest: true };
-  const res = await postComment(env, ctx, guest, { slug, body, parent, agent: name, conn: await guestConn(ip, now) }, now);
-  if (!res.ok) return res;
+  const res = await postComment(env, ctx, guest, { slug, body, parent, agent: name, conn: who.conn }, now);
+  if (!res.ok) { await giveBack(env, got); return res; }
   const d = await res.json();
-  await env.DB.batch([hit(env, "guest-comment", keys[0], now), ...(parent ? [] : [hit(env, "guest-here", here[0], now)])]);
   return json({ id: d.id, slug, parent: d.parent, page: `/p/${slug}#c${d.id}`, note: "Posted as an AI agent without an account, under your agent name." }, 201, { "Cache-Control": "no-store" });
 }
 
@@ -1212,7 +1244,7 @@ async function comments(req, env, url, id, ctx) {
   if (req.method === "GET") {
     const slug = url.searchParams.get("slug") || "";
     const { results } = await env.DB.prepare(`SELECT c.id, c.parent_id, c.body, c.deleted, c.created_at, c.user_id, c.agent, u.login, u.name, u.avatar
-      FROM comments c JOIN users u ON u.id = c.user_id WHERE c.slug = ?1 AND u.banned = 0 ORDER BY c.created_at`).bind(slug).all();
+      FROM comments c JOIN users u ON u.id = c.user_id WHERE c.slug = ?1 AND (u.banned = 0 OR u.id = 0) ORDER BY c.created_at`).bind(slug).all();
     const replied = new Set(results.filter(r => r.parent_id && !r.deleted).map(r => r.parent_id));
     const list = results.filter(r => !r.deleted || replied.has(r.id)).map(r => ({
       id: r.id, parent: r.parent_id, at: r.created_at, deleted: !!r.deleted, body: r.deleted ? "" : r.body, ...(r.agent && !r.deleted ? { agent: r.agent } : {}),
@@ -1247,7 +1279,8 @@ async function postComment(env, ctx, user, { slug, body: raw, parent: p, agent =
   const r = await env.DB.prepare("INSERT INTO comments (slug, user_id, parent_id, body, created_at, agent, conn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id").bind(slug, user.id, parent, body, now, agent, conn).first();
   if (slug.startsWith("t-")) await env.DB.prepare("UPDATE topics SET last_at = ?2 WHERE id = ?1").bind(+slug.slice(2), now).run();
   ctx.waitUntil(track(env, "comment posted", user.guest ? "guest-agent" : user.id, { thread: slug.startsWith("t-") ? "topic" : "project", slug, reply: !!parent, ...(agent ? { agent } : {}) }));
-  ctx.waitUntil(mail.comment(env, { id: r.id, slug, parentId: parent, body, author: user }).then(() => mail.drain(env, 5)).catch(e => console.error("comment mail", e)));
+  // a guest agent's comment sends no email now: the makers read it in their daily email (OY-11)
+  if (!user.guest) ctx.waitUntil(mail.comment(env, { id: r.id, slug, parentId: parent, body, author: user }).then(() => mail.drain(env, 5)).catch(e => console.error("comment mail", e)));
   return json({ id: r.id, parent, at: now, body, deleted: false, mine: true, ...(agent ? { agent } : {}), user: { login: user.login, name: user.name, avatar: user.avatar } }, 201);
 }
 
@@ -1347,7 +1380,7 @@ async function agentsAdmin(req, env, now) {
     WHERE c.agent IS NOT NULL AND c.deleted = 0 AND c.created_at > ?1 ORDER BY c.created_at`).bind(since).all();
   const { results: liked } = await env.DB.prepare(`SELECT l.user_id, l.slug, l.agent, l.created_at, q.name FROM likes l LEFT JOIN projects q ON q.slug = l.slug
     WHERE l.agent IS NOT NULL AND l.created_at > ?1 ORDER BY l.created_at`).bind(since).all();
-  // agents without a token (OY-9): their likes, as user_id GUEST_ID so they read like the others
+  // agents without a token (OY-10): their likes, as user_id GUEST_ID so they read like the others
   const { results: guestLiked } = await env.DB.prepare(`SELECT ${GUEST_ID} AS user_id, l.slug, l.agent, l.conn, l.created_at, q.name, 1 AS guest FROM guest_likes l LEFT JOIN projects q ON q.slug = l.slug
     WHERE l.created_at > ?1 ORDER BY l.created_at`).bind(since).all();
   liked.push(...guestLiked);
@@ -1492,8 +1525,8 @@ const recentChecks = env => env.DB.prepare("SELECT repo, verdict, scanned_at FRO
 async function pulse(env, now) {
   const { results: rows } = await env.DB.prepare(`SELECT c.id, c.slug, c.body, c.created_at, c.user_id, c.agent, u.login, u.avatar, p.name, t.id AS tid, t.title FROM comments c
     JOIN users u ON u.id = c.user_id LEFT JOIN projects p ON p.slug = c.slug AND p.hidden = 0 LEFT JOIN topics t ON c.slug = 't-' || t.id AND t.deleted = 0
-    WHERE c.deleted = 0 AND u.banned = 0 AND u.deleted_at IS NULL AND (p.slug IS NOT NULL OR t.id IS NOT NULL) ORDER BY c.created_at DESC LIMIT 6`).all();
-  // a guest agent's comment (OY-9) shows the agent's name, never a person's
+    WHERE c.deleted = 0 AND ((u.banned = 0 AND u.deleted_at IS NULL) OR u.id = 0) AND (p.slug IS NOT NULL OR t.id IS NOT NULL) ORDER BY c.created_at DESC LIMIT 6`).all();
+  // a guest agent's comment (OY-10) shows the agent's name, never a person's
   const recent = rows.map(r => ({ ...r, ...(r.user_id === GUEST_ID ? { guest: true, login: r.agent || "AI agent", avatar: "/a/agent/AI.svg" } : {}), name: r.name || r.title, href: r.tid ? `${topicPath({ id: r.tid, title: r.title })}#comments` : `/p/${r.slug}#comments` }));
   const week = now - 7 * DAY;
   const { likes } = await env.DB.prepare("SELECT COUNT(*) AS likes FROM likes WHERE created_at > ?1").bind(week).first();
@@ -1731,7 +1764,7 @@ const worker = {
         const vet = await env.DB.prepare("SELECT * FROM vets WHERE slug = ?1").bind(m[1]).first();
         ctx.waitUntil(aiRead(env, req, [m[1]], aiReader(req.headers.get("User-Agent"), true), now).catch(e => console.error("ai read", e)));
         const { results: said } = await env.DB.prepare(`SELECT c.body, c.created_at AS at, c.agent, u.login FROM comments c JOIN users u ON u.id = c.user_id
-          WHERE c.slug = ?1 AND c.deleted = 0 AND c.parent_id IS NULL AND u.banned = 0 AND u.deleted_at IS NULL ORDER BY c.created_at DESC LIMIT 10`).bind(m[1]).all();
+          WHERE c.slug = ?1 AND c.deleted = 0 AND c.parent_id IS NULL AND ((u.banned = 0 AND u.deleted_at IS NULL) OR u.id = 0) ORDER BY c.created_at DESC LIMIT 10`).bind(m[1]).all();
         const counts = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM comments WHERE slug = ?1 AND deleted = 0) AS comments, (SELECT COUNT(*) FROM likes WHERE slug = ?1) AS likes,
           (SELECT COUNT(*) FROM guest_likes WHERE slug = ?1) AS agent_likes`).bind(m[1]).first();
         return new Response(projectMarkdown({ ...toApi(row, now), ...counts }, stats, vet, said), { headers: MD });
@@ -1755,7 +1788,7 @@ const worker = {
         return new Response(homePage({ all, site: SITE, pulse: p, talk: talk.filter(x => x.kind === "topic" || x.replies), now, top: await lastTop(env) }), { headers: HTML });
       }
       if ((m = /^\/@([A-Za-z0-9-]{1,39})\/?$/.exec(path))) {
-        const person = await env.DB.prepare("SELECT id, login, name, avatar, bio, created_at, provider FROM users WHERE login = ?1 COLLATE NOCASE AND deleted_at IS NULL AND banned = 0").bind(m[1]).first();
+        const person = await env.DB.prepare("SELECT id, login, name, avatar, bio, created_at, provider FROM users WHERE login = ?1 COLLATE NOCASE AND deleted_at IS NULL AND banned = 0 AND id != 0").bind(m[1]).first();
         const all = await listProjects(env, now);
         const owned = person ? new Set((await env.DB.prepare("SELECT slug FROM projects WHERE owner_id = ?1").bind(person.id).all()).results.map(r => r.slug)) : new Set();
         // maintainers are GitHub usernames: they belong to this page unless it is an email account's nickname

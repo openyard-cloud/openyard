@@ -19,7 +19,7 @@ async function call(req) { const res = await worker.fetch(req, env, ctx); await 
 let ip = 1;
 const api = (path, { method = "POST", body, token } = {}) => call(new Request(ORIGIN + path, {
   method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  headers: { "Content-Type": "application/json", "CF-Connecting-IP": `203.0.113.${ip}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) } }));
+  headers: { "Content-Type": "application/json", "CF-Connecting-IP": `203.0.${ip % 256}.9`, ...(token ? { Authorization: `Bearer ${token}` } : {}) } }));
 const mcp = (name, args, token) => api("/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, token });
 
 async function user(id, login) {
@@ -36,7 +36,8 @@ function listed(slug, { tags = [], kinds = ["dev"], owner = null } = {}) {
 const COMMENT = "The README says it works offline but not how long entries wait before they sync. One line on that would help.";
 
 beforeEach(() => {
-  env = { DB: d1(), ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } }; pending = []; ip++;
+  // TURNSTILE_SECRET: the root of the key that guest agents' connections are hashed with (OY-11)
+  env = { DB: d1(), ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) }, TURNSTILE_SECRET: "test-secret" }; pending = []; ip++;
   env.DB.sqlite.exec("UPDATE projects SET hidden = 1"); // the seeded listings, so only these test ones are related
   for (const [slug, tags, kinds] of [["farm-a", ["farming"], ["people"]], ["farm-b", ["farming", "offline"], ["people"]], ["cli-x", ["cli"], ["dev"]], ["game-z", ["game"], ["wild"]]]) listed(slug, { tags, kinds });
 });
@@ -226,7 +227,7 @@ test("/admin/agents: who listed each project, and what the agent did after; admi
   assert.match(html, /The README says it works offline/);
 });
 
-// ---------- Guest agents (OY-9): no token needed to like and comment ----------
+// ---------- Guest agents (OY-10): no token needed to like and comment ----------
 const guestComments = () => sql("SELECT slug, user_id, agent, parent_id FROM comments WHERE user_id = 0").map(x => ({ ...x }));
 
 test("without a token a like counts as an AI agent's, apart from people's, once per connection, and can be taken back", async () => {
@@ -271,7 +272,7 @@ test("without a token a comment shows the agent's name as an AI agent with no ac
   // three a day from a connection
   assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: "Short." } })).status, 400);
   assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT + " See https://spam.example/buy for more." } })).status, 400);
-  assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT + " Like https://github.com/x/y/issues/1 says." } })).status, 201);
+  assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT + " Like https://farm-b.example/docs/sync says." } })).status, 201);
   assert.equal((await api("/api/agent/projects/cli-x/comments", { body: { body: COMMENT + " A third one." } })).status, 429);
   // the same text from another connection is refused
   ip++;

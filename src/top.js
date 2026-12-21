@@ -64,7 +64,7 @@ export async function rankWeek(env, w) {
       (SELECT COALESCE(SUM(n), 0) FROM views v WHERE v.slug = p.slug AND v.day >= ?1 AND v.day <= ?2) AS views,
       (SELECT COALESCE(SUM(n), 0) FROM clicks c WHERE c.slug = p.slug AND c.day >= ?1 AND c.day <= ?2) AS clicks,
       (SELECT COUNT(*) FROM likes k WHERE k.slug = p.slug AND k.created_at >= ?3 AND k.created_at < ?4) AS likes,
-      (SELECT COUNT(DISTINCT m.user_id) FROM comments m WHERE m.slug = p.slug AND m.deleted = 0 AND m.created_at >= ?3 AND m.created_at < ?4) AS talk,
+      (SELECT COUNT(DISTINCT m.user_id) FROM comments m WHERE m.slug = p.slug AND m.deleted = 0 AND m.user_id != 0 AND m.created_at >= ?3 AND m.created_at < ?4) AS talk, -- people only, never id 0 (OY-11)
       (SELECT stars FROM star_history h WHERE h.slug = p.slug AND h.day <= ?2 ORDER BY h.day DESC LIMIT 1) AS s_end,
       (SELECT stars FROM star_history h WHERE h.slug = p.slug AND h.day < ?1 ORDER BY h.day DESC LIMIT 1) AS s_before,
       (SELECT stars FROM star_history h WHERE h.slug = p.slug AND h.day >= ?1 AND h.day <= ?2 ORDER BY h.day LIMIT 1) AS s_first
