@@ -223,7 +223,7 @@ export function members(all, pulse) {
     ...(pulse?.crew || []).map(c => person(c.login, c.avatar)), // the OpenYard GitHub organization
     ...all.filter(p => p.owner).map(p => person(p.owner.login, p.owner.avatar)),
     ...(pulse?.people || []).map(u => person(u.login, u.avatar)),
-    ...(pulse?.recent || []).map(c => person(c.login, c.avatar)),
+    ...(pulse?.recent || []).filter(c => !c.guest).map(c => person(c.login, c.avatar)),
     ...(pulse?.accounts || []).map(a => person(a.login, a.avatar)),
     ...quiet.map(p => [`p:${p.slug}`, { label: `${p.name}`, href: `/p/${p.slug}`, src: `/a/${seed(p.slug)}/${encodeURIComponent((p.name.trim()[0] || "?").toUpperCase())}.svg` }]),
   ]) if (!people.has(k)) people.set(k, v); // the first mention keeps its picture
@@ -243,7 +243,7 @@ export function rail(pulse, now = Date.now(), { top = "", bottom = "" } = {}) {
   const list = pulse?.recent || [];
   return `<aside class="lrail">${top}
     <div class="box reveal"><span class="eyebrow">${t("Being talked about", "Đang bàn tán")}</span>
-      ${list.length ? `<ul class="feed">${list.map(c => `<li><a href="${esc(c.href || `/p/${c.slug}#comments`)}"><img src="${esc(c.avatar || `https://github.com/${c.login}.png?size=48`)}" alt="" width="28" height="28" loading="lazy"><div><b>@${esc(c.login)}</b> ${t("on", "trên")} <b>${esc(c.name)}</b><p>${esc(c.body.length > 110 ? c.body.slice(0, 110) + "…" : c.body)}</p><small>${t(...since(c.created_at, now))}</small></div></a></li>`).join("")}</ul>`
+      ${list.length ? `<ul class="feed">${list.map(c => `<li><a href="${esc(c.href || `/p/${c.slug}#comments`)}"><img src="${esc(c.avatar || `https://github.com/${c.login}.png?size=48`)}" alt="" width="28" height="28" loading="lazy"><div><b>${c.guest ? `${esc(c.login)} (AI)` : `@${esc(c.login)}`}</b> ${t("on", "trên")} <b>${esc(c.name)}</b><p>${esc(c.body.length > 110 ? c.body.slice(0, 110) + "…" : c.body)}</p><small>${t(...since(c.created_at, now))}</small></div></a></li>`).join("")}</ul>`
         : `<p class="quiet">${t("No comments yet. Open a project and be the first to say what you think.", "Chưa có bình luận nào. Mở một dự án và là người đầu tiên nói bạn nghĩ gì.")}</p>`}
     </div>
     <a class="box dcard reveal" href="/discuss">${ic(I.talk)}<div><b>${t("Join the conversation", "Tham gia thảo luận")}</b><small>${t("Help, ideas, building in public", "Hỏi đáp, ý tưởng, chuyện làm sản phẩm")}</small></div></a>${bottom}

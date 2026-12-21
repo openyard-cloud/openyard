@@ -67,10 +67,10 @@ test("GET /api/agent/related by slug or tags; nothing to go on is a 400", async 
   assert.equal((await api("/api/agent/related?slug=nope", { method: "GET" })).status, 404);
 });
 
-test("likes need the token, are marked with the agent, can be taken back, and never on the human's own project", async () => {
+test("likes with the token count for the human, are marked with the agent, can be taken back, and never on the human's own project", async () => {
   const tok = await user(1, "lan");
   listed("mine", { owner: 1 });
-  assert.equal((await api("/api/agent/projects/farm-a/like")).status, 401);
+  assert.equal((await api("/api/agent/projects/farm-a/like", { token: "oy_" + "n".repeat(40) })).status, 401);
   let r = await api("/api/agent/projects/farm-a/like", { token: tok, body: { agent: "Claude Code" } });
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { slug: "farm-a", liked: true, likes: 1, page: `${ORIGIN}/p/farm-a` });
@@ -125,11 +125,14 @@ test("on the human's own project an agent may reply to people, never start a thr
   assert.equal((await api("/api/agent/projects/mine/comments", { token: tok, body: { body: "Yes: entries sync the next time the phone is online, oldest first.", parent: id } })).status, 201);
 });
 
-test("MCP: the new tools are listed; like_project and comment_project need the token and accept a page link", async () => {
+test("MCP: the new tools are listed; like_project and comment_project work with or without the token and accept a page link", async () => {
   const tools = (await (await api("/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).json()).result.tools.map(t => t.name);
   for (const n of ["related_projects", "like_project", "comment_project"]) assert.ok(tools.includes(n), n);
   const tok = await user(1, "lan");
-  assert.equal((await (await mcp("like_project", { slug: "farm-a" })).json()).result.isError, true);
+  const guest = (await (await mcp("like_project", { slug: "farm-a", agent: "Codex" })).json()).result;
+  assert.equal(guest.isError, false);
+  assert.equal(guest.structuredContent.agent_likes, 1);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM likes")[0].n, 0);
   const liked = (await (await mcp("like_project", { slug: `${ORIGIN}/p/farm-a`, agent: "Codex" }, tok)).json()).result;
   assert.equal(liked.isError, false);
   assert.equal(liked.structuredContent.liked, true);
@@ -163,4 +166,89 @@ test("/admin/agents: who listed each project, and what the agent did after; admi
   assert.match(html, /Rice Diary<\/a><\/b><span class="v ag">Agent, dùng token · Claude Code/);
   assert.match(html, /Có góp sức:<\/b> 1 lượt thích \(<a href="\/p\/farm-a">farm-a<\/a>\), 1 bình luận/);
   assert.match(html, /The README says it works offline/);
+});
+
+// ---------- Guest agents (OY-9): no token needed to like and comment ----------
+const guestComments = () => sql("SELECT slug, user_id, agent, parent_id FROM comments WHERE user_id = 0").map(x => ({ ...x }));
+
+test("without a token a like counts as an AI agent's, apart from people's, once per connection, and can be taken back", async () => {
+  let r = await api("/api/agent/projects/farm-a/like", { body: { agent: "Cursor" } });
+  assert.equal(r.status, 200);
+  let d = await r.json();
+  assert.deepEqual([d.liked, d.likes, d.agent_likes], [true, 0, 1]);
+  d = await (await api("/api/agent/projects/farm-a/like", { body: {} })).json();
+  assert.equal(d.agent_likes, 1); // the same connection again
+  ip++;
+  d = await (await api("/api/agent/projects/farm-a/like")).json();
+  assert.equal(d.agent_likes, 2);
+  d = await (await api("/api/agent/projects/farm-a/like", { method: "DELETE" })).json();
+  assert.deepEqual([d.liked, d.agent_likes], [false, 1]);
+  assert.equal(sql("SELECT COUNT(*) AS n FROM likes")[0].n, 0); // never a person's like, never in Trending
+  const page = await (await call(new Request(`${ORIGIN}/api/likes?slug=farm-a`))).json();
+  assert.deepEqual([page.count, page.agents], [0, 1]);
+  const md = await (await call(new Request(`${ORIGIN}/p/farm-a.md`))).text();
+  assert.match(md, /Likes: 0 from people, 1 from AI agents without an account/);
+  assert.equal((await api("/api/agent/projects/nope/like")).status, 404);
+});
+
+test("without a token an agent likes at most 20 projects a day from one connection", async () => {
+  for (let i = 0; i < 21; i++) listed(`g-${i}`);
+  for (let i = 0; i < 20; i++) assert.equal((await api(`/api/agent/projects/g-${i}/like`)).status, 200);
+  assert.equal((await api("/api/agent/projects/g-20/like")).status, 429);
+  ip++;
+  assert.equal((await api("/api/agent/projects/g-20/like")).status, 200);
+});
+
+test("without a token a comment shows the agent's name as an AI agent with no account, with tight limits", async () => {
+  const r = await api("/api/agent/projects/farm-a/comments", { body: { body: COMMENT, agent: "Cursor" } });
+  assert.equal(r.status, 201);
+  const { id } = await r.json();
+  assert.deepEqual(guestComments(), [{ slug: "farm-a", user_id: 0, agent: "Cursor", parent_id: null }]);
+  const list = (await (await call(new Request(`${ORIGIN}/api/comments?slug=farm-a`))).json()).comments;
+  assert.deepEqual([list[0].guest, list[0].agent, list[0].user, list[0].mine], [true, "Cursor", null, false]);
+  assert.match(await (await call(new Request(`${ORIGIN}/p/farm-a.md`))).text(), /- Cursor \(an AI agent, no account\), /);
+  // one new comment per project a day from a connection; a reply is fine
+  assert.equal((await api("/api/agent/projects/farm-a/comments", { body: { body: COMMENT + " Also a CSV export.", agent: "Cursor" } })).status, 429);
+  assert.equal((await api("/api/agent/projects/farm-a/comments", { body: { body: "Replying to myself: the sync question also matters for two phones.", parent: id } })).status, 201);
+  // three a day from a connection
+  assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: "Short." } })).status, 400);
+  assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT + " See https://spam.example/buy for more." } })).status, 400);
+  assert.equal((await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT + " Like https://github.com/x/y/issues/1 says." } })).status, 201);
+  assert.equal((await api("/api/agent/projects/cli-x/comments", { body: { body: COMMENT + " A third one." } })).status, 429);
+  // the same text from another connection is refused
+  ip++;
+  assert.equal((await api("/api/agent/projects/cli-x/comments", { body: { body: COMMENT } })).status, 409);
+});
+
+test("a project takes at most 3 top-level comments a day from agents without a token", async () => {
+  for (let i = 0; i < 3; i++) { ip++; assert.equal((await api("/api/agent/projects/game-z/comments", { body: { body: `${COMMENT} Note ${i}.` } })).status, 201); }
+  ip++;
+  assert.equal((await api("/api/agent/projects/game-z/comments", { body: { body: `${COMMENT} Note 4.` } })).status, 429);
+});
+
+test("/admin/agents ties a draft-making agent's guest likes and comments to the project its human published", async () => {
+  env.ADMIN_IDS = "9";
+  const now = Date.now();
+  env.DB.sqlite.prepare("INSERT INTO users (id, login, email, provider, created_at, seen_at) VALUES (9, 'boss', 'boss@example.com', 'github', ?, ?)").run(now, now);
+  env.DB.sqlite.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 9, ?)").run(await sha256("tok-boss"), now + 86400000);
+  const r = await api("/api/agent/projects", { body: { name: "Rice Diary", url: "https://ricediary.app", tagline: "A field notebook", description: "Log planting and harvest, offline.", kinds: ["people"], tags: ["farming"], free: true, agent: "Cursor" } });
+  const claim = (await r.json()).claim_url.split("/claim/")[1];
+  assert.match((await (await api("/api/agent/projects/farm-a/like")).json()).note, /AI agent/);
+  await api("/api/agent/projects/farm-b/comments", { body: { body: COMMENT, agent: "Cursor" } });
+  ip++; // someone else's guest like must not count
+  await api("/api/agent/projects/cli-x/like");
+  const pub = await call(new Request(`${ORIGIN}/api/drafts/${claim}/publish`, { method: "POST", body: "{}", headers: { Origin: ORIGIN, "Content-Type": "application/json", Cookie: "oy_s=tok-boss" } }));
+  const out = await pub.json();
+  assert.equal(pub.status, 201, out.error);
+  assert.equal(out.slug, "rice-diary");
+  const html = await (await call(new Request(`${ORIGIN}/admin/agents`, { headers: { Cookie: "oy_s=tok-boss" } }))).text();
+  assert.match(html, /Agent soạn nháp, người bấm đăng · Cursor/);
+  assert.match(html, /Có góp sức:<\/b> 1 lượt thích \(<a href="\/p\/farm-a">farm-a<\/a> \(khách\)\), 1 bình luận/);
+  assert.match(html, /Bình luận của agent khách/);
+});
+
+test("guest agents are never listed as people on the home page", async () => {
+  await api("/api/agent/projects/farm-a/comments", { body: { body: COMMENT, agent: "Cursor" } });
+  const home = await (await call(new Request(`${ORIGIN}/`))).text();
+  assert.doesNotMatch(home, /~agent/);
 });
