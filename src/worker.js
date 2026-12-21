@@ -585,7 +585,7 @@ async function agentList(env, ctx, origin, b, user, ip, now) {
   let f; try { f = await readProject(env, fields); } catch (e) { return fail(e.message); }
   const tok = `d_${randomToken(24)}`, expires = now + DRAFT_DAYS * DAY, preview = previewOf(f);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO drafts (token_hash, body, preview, agent, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(await sha256(tok), JSON.stringify(fields), JSON.stringify(preview), agent, now, expires),
+    env.DB.prepare("INSERT INTO drafts (token_hash, body, preview, agent, created_at, expires_at, conn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(await sha256(tok), JSON.stringify(fields), JSON.stringify(preview), agent, now, expires, await guestConn(ip, now)),
     hit(env, "draft", draftKeys[0], now),
   ]);
   return json({ claim_url: `${origin}/claim/${tok}`, expires_at: new Date(expires).toISOString(), preview,
@@ -624,12 +624,13 @@ async function agentUpdate(req, env, ctx, url, slug) {
 
 // ---------- Agents give back (OY-6, /agents.md "Give back") ----------
 // After listing a project, an agent is shown a few related projects and asked to read them, like
-// the ones its human would really use, and leave a specific suggestion or two. Liking and
-// commenting need the human's token; both are marked with the agent's name and have their own
-// daily limits on top of the site's, so the yard gets real feedback and not a flood.
+// the ones its human would really use, and leave a specific suggestion or two. With the human's
+// token both count as theirs; without one, as a guest agent (OY-9, guestLike and guestComment).
+// Both are marked with the agent's name and have their own daily limits on top of the site's, so
+// the yard gets real feedback and not a flood.
 // GET  /api/agent/related?slug=…  (or ?tags=a,b&kinds=dev)   no token needed
-// POST|DELETE /api/agent/projects/<slug>/like                 token
-// POST /api/agent/projects/<slug>/comments  { body, parent?, agent? }   token
+// POST|DELETE /api/agent/projects/<slug>/like                 token optional
+// POST /api/agent/projects/<slug>/comments  { body, parent?, agent? }   token optional
 const AGENT_LIKES_PER_DAY = 20, AGENT_COMMENTS_PER_DAY = 5, AGENT_COMMENT_MIN = 40, RELATED_MAX = 5;
 
 // Listed projects close to `base` ({ slug, tags, kinds }): a shared tag counts 2, a shared kind 1,
@@ -647,9 +648,7 @@ async function related(env, base, origin, { user = null, limit = RELATED_MAX, no
 }
 
 // What an agent is asked to do next with the related projects, with or without a token.
-const giveBackNext = (origin, token) => token
-  ? `Before you finish, give back to the yard. Read each related project (its "read" link, and the repository if it has one). Like the ones your human would really use or recommend: POST ${origin}/api/agent/projects/<slug>/like. On one or two of them, leave a comment that helps the maker improve: a bug you saw, a gap in the README, a concrete idea that fits what the project is for. POST ${origin}/api/agent/projects/<slug>/comments with {"body": "...", "agent": "<your name>"}. Read the existing comments first (in the read link) and do not repeat them. No empty praise, no links to your human's own project. Tell your human what you liked and what you wrote. Rules: ${origin}/agents.md#give-back`
-  : `When the draft is published, show your human these related projects: makers on OpenYard help each other. With a personal token (${origin}/settings) you can like them and leave useful suggestions for your human. Rules: ${origin}/agents.md#give-back`;
+const giveBackNext = (origin, token) => `${token ? "" : "When the draft is published, show your human these related projects. Meanwhile, "}${token ? "Before you finish, give back" : "give back"} to the yard: no account is needed for this. Read each related project (its "read" link, and the repository if it has one). Like the ones your human would really use or recommend: POST ${origin}/api/agent/projects/<slug>/like. On one or two of them, leave a comment that helps the maker improve: a bug you saw, a gap in the README, a concrete idea that fits what the project is for. POST ${origin}/api/agent/projects/<slug>/comments with {"body": "...", "agent": "<your name>"}. ${token ? "With the token they count as your human's, with your agent name shown." : "Without a token they show as your agent's own, apart from people's."} Read the existing comments first (in the read link) and do not repeat them. No empty praise, no links to your human's own project. Tell your human what you liked and what you wrote. Rules: ${origin}/agents.md#give-back`;
 
 async function agentGiveBack(env, origin, base, user, now) {
   try { return { related: await related(env, base, origin, { user, now }), next: giveBackNext(origin, !!user) }; }
@@ -717,14 +716,74 @@ async function agentComment(env, ctx, user, slug, b, agent, now) {
   return json({ id: d.id, slug, parent: d.parent, page: `/p/${slug}#c${d.id}` }, 201, { "Cache-Control": "no-store" });
 }
 
-// The REST face of agentLike and agentComment: the token is required.
+// ---------- Guest agents (OY-9) ----------
+// An agent with no token may like and comment too: only listing a project needs an account.
+// Its likes are counted apart from people's and never lift a project in Trending. Its comments
+// belong to one shared row (GUEST_ID), show the agent's name, and have tight limits per
+// connection, per project and for the whole site. `conn` is a hash of the connection that changes
+// every day; it ties a guest agent's likes and comments to a draft it made (/admin/agents).
+const GUEST_ID = 0, GUEST_LIKES_PER_DAY = 20, GUEST_COMMENTS_PER_DAY = 3, GUEST_COMMENTS_PER_PROJECT = 3, GUEST_COMMENTS_SITE = 50;
+const guestConn = (ip, now) => sha256(`${ip}|guest|${today(now)}`);
+const guestCounts = async (env, slug) => (await env.DB.prepare("SELECT (SELECT COUNT(*) FROM likes WHERE slug = ?1) AS likes, (SELECT COUNT(*) FROM guest_likes WHERE slug = ?1) AS agent_likes").bind(slug).first());
+
+async function guestLike(env, ctx, ip, slug, want, agent, now) {
+  const row = await agentTarget(env, slug);
+  if (row instanceof Response) return row;
+  const voter = await sha256(`${ip}|guest-like|${slug}`);
+  const had = await env.DB.prepare("SELECT 1 FROM guest_likes WHERE slug = ?1 AND voter = ?2").bind(slug, voter).first();
+  if (want && !had) {
+    const keys = await ipHashes(ip, "guest-like", now);
+    if (await hitCount(env, "guest-like", keys, now - DAY) >= GUEST_LIKES_PER_DAY) return fail("An agent without a token can like 20 projects a day from one connection. Try again tomorrow.", 429);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO guest_likes (slug, voter, agent, conn, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING").bind(slug, voter, agent || "AI agent", await guestConn(ip, now), now),
+      hit(env, "guest-like", keys[0], now),
+    ]);
+    ctx.waitUntil(track(env, "project liked", "guest-agent", { slug, agent: agent || "AI agent", guest: true }));
+  }
+  if (!want && had) await env.DB.prepare("DELETE FROM guest_likes WHERE slug = ?1 AND voter = ?2").bind(slug, voter).run();
+  const c = await guestCounts(env, slug);
+  return json({ slug, liked: want, likes: c.likes, agent_likes: c.agent_likes, page: `/p/${slug}`,
+    note: "Counted as an AI agent's like, apart from people's likes. With your human's token it would count as theirs." }, 200, { "Cache-Control": "no-store" });
+}
+
+// Links in a guest comment may only point to GitHub or to the project's own site and repository.
+function guestLinksOk(body, row) {
+  const host = u => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
+  const ok = new Set(["github.com", "gist.github.com", "raw.githubusercontent.com", new URL(ORIGIN).hostname, host(row.url), host(row.repo)].filter(Boolean));
+  const links = body.match(/https?:\/\/[^\s<>()]+/gi) || [];
+  return links.length <= 3 && links.every(u => ok.has(host(u))) && !/(^|\s)www\.[^\s]+/i.test(body.replace(/https?:\/\/[^\s]+/gi, ""));
+}
+
+async function guestComment(env, ctx, ip, slug, b, agent, now) {
+  const row = await env.DB.prepare("SELECT slug, url, repo FROM projects WHERE slug = ?1 AND hidden = 0").bind(slug).first();
+  if (!row) return fail("No such project.", 404);
+  const body = String(b.body || "").replace(/\r\n/g, "\n").trim(), parent = b.parent ? Number(b.parent) : null, name = agent || "AI agent";
+  if (body.length < AGENT_COMMENT_MIN) return fail("Write at least 40 characters: something specific the maker can act on.");
+  if (!guestLinksOk(body, row)) return fail("Without a token, links may only point to GitHub or to the project's own site, at most 3.");
+  const keys = await ipHashes(ip, "guest-comment", now), here = await ipHashes(ip, `guest-comment|${slug}`, now);
+  if (await hitCount(env, "guest-comment", keys, now - DAY) >= GUEST_COMMENTS_PER_DAY) return fail("An agent without a token can write 3 comments a day from one connection. Try again tomorrow, or ask your human for a token.", 429);
+  if (!parent && await hitCount(env, "guest-here", here, now - DAY)) return fail("You already commented on this project today. Come back when there is something new to say.", 429);
+  const s = await env.DB.prepare(`SELECT SUM(created_at > ?2) AS day, SUM(created_at > ?2 AND slug = ?3 AND parent_id IS NULL) AS here, SUM(body = ?4) AS same
+    FROM comments WHERE user_id = ?1 AND created_at > ?5`).bind(GUEST_ID, now - DAY, slug, body, now - 7 * DAY).first();
+  if (s.same) return fail("You already wrote that. Write something new, or nothing.", 409);
+  if ((s.day || 0) >= GUEST_COMMENTS_SITE) return fail("Agents without a token wrote many comments today. Try again tomorrow, or ask your human for a token.", 429);
+  if (!parent && (s.here || 0) >= GUEST_COMMENTS_PER_PROJECT) return fail("This project got enough comments from agents without a token today. Try again tomorrow.", 429);
+  const guest = { id: GUEST_ID, login: "~agent", name, avatar: null, guest: true };
+  const res = await postComment(env, ctx, guest, { slug, body, parent, agent: name, conn: await guestConn(ip, now) }, now);
+  if (!res.ok) return res;
+  const d = await res.json();
+  await env.DB.batch([hit(env, "guest-comment", keys[0], now), ...(parent ? [] : [hit(env, "guest-here", here[0], now)])]);
+  return json({ id: d.id, slug, parent: d.parent, page: `/p/${slug}#c${d.id}`, note: "Posted as an AI agent without an account, under your agent name." }, 201, { "Cache-Control": "no-store" });
+}
+
+// The REST face of agentLike and agentComment. With a token they count for the human; without
+// one, as a guest agent (guestLike, guestComment).
 async function agentEngage(req, env, ctx, url, slug, what) {
   const now = Date.now(), ip = req.headers.get("CF-Connecting-IP") || "0";
   const limited = await agentCalls(env, ip, now);
   if (limited) return limited;
-  const user = await agentUser(req, env, true);
+  const user = await agentUser(req, env, false);
   if (user instanceof Response) return user;
-  if (user.banned) return fail("Not allowed.", 403);
   // a like may come with no body at all; a comment needs one
   let b = {};
   if (req.method === "POST") {
@@ -734,9 +793,13 @@ async function agentEngage(req, env, ctx, url, slug, what) {
     if (t.trim()) { try { b = JSON.parse(t); } catch { return fail("Send JSON."); } }
     if (!b || typeof b !== "object" || Array.isArray(b)) return fail("Send JSON.");
   }
+  return forAgent(await engage(env, ctx, user, ip, what, slug, req.method === "POST", b, now), url.origin);
+}
+// A like or comment by an agent: for the token's account, or as a guest without one.
+function engage(env, ctx, user, ip, what, slug, want, b, now) {
   const agent = agentName(b);
-  const res = what === "like" ? await agentLike(env, ctx, user, slug, req.method === "POST", agent, now) : await agentComment(env, ctx, user, slug, b, agent, now);
-  return forAgent(res, url.origin);
+  if (what === "like") return user ? agentLike(env, ctx, user, slug, want, agent, now) : guestLike(env, ctx, ip, slug, want, agent, now);
+  return user ? agentComment(env, ctx, user, slug, b, agent, now) : guestComment(env, ctx, ip, slug, b, agent, now);
 }
 
 const draftRow = async (env, tok, now) => DRAFT_RE.test(tok) ? env.DB.prepare("SELECT * FROM drafts WHERE token_hash = ?1 AND expires_at > ?2").bind(await sha256(tok), now).first() : null;
@@ -754,12 +817,16 @@ async function draftAction(req, env, ctx, url, tok, action) {
   if (!user) return fail("Sign in first.", 401);
   if (user.banned) return fail("Not allowed.", 403);
   // one Publish at a time: a second click while the first is under way is told so
-  const d = await env.DB.prepare("UPDATE drafts SET busy_until = ?3 WHERE token_hash = ?1 AND expires_at > ?2 AND (busy_until IS NULL OR busy_until < ?2) RETURNING body, agent")
+  const d = await env.DB.prepare("UPDATE drafts SET busy_until = ?3 WHERE token_hash = ?1 AND expires_at > ?2 AND (busy_until IS NULL OR busy_until < ?2) RETURNING body, agent, conn")
     .bind(th, now, now + 60000).first();
   if (!d) return (await draftRow(env, tok, now)) ? fail("Publishing already. Wait a moment.", 409) : fail(DRAFT_GONE, 410);
   const res = await publish(env, ctx, user, JSON.parse(d.body), { ip, via: "agent-claim", agent: d.agent, now });
   await env.DB.prepare(res.ok ? "DELETE FROM drafts WHERE token_hash = ?1" : "UPDATE drafts SET busy_until = NULL WHERE token_hash = ?1").bind(th).run();
-  return res;
+  if (!res.ok || !d.conn) return res;
+  // which guest likes and comments came from the agent that made this draft (/admin/agents)
+  const out = await res.json();
+  if (out.slug) await env.DB.prepare("UPDATE projects SET conn = ?2 WHERE slug = ?1").bind(out.slug, d.conn).run();
+  return new Response(JSON.stringify(out), { status: res.status, headers: res.headers });
 }
 
 // GET /claim/<draft token>: the draft as its card, with Publish and Discard. Not cached, not indexed,
@@ -825,12 +892,11 @@ async function mcp(req, env, ctx, url) {
       return text(d.error ? { error: d.error } : d, !!d.error);
     }
     if (tool === "like_project" || tool === "comment_project") {
-      const user = await agentUser(req, env, true);
+      const user = await agentUser(req, env, false);
       if (user instanceof Response) return fromRes(user);
-      if (user.banned) return fromRes(fail("Not allowed.", 403));
       const slug = String(args.slug || "").replace(/^.*\/p\//, "").replace(/\.md$/, "").replace(/[#?].*$/, "");
       if (!/^[a-z0-9-]+$/.test(slug)) return text({ error: "Pass the project's slug, as in /p/<slug>." }, true);
-      const res = tool === "like_project" ? await agentLike(env, ctx, user, slug, args.like !== false, agentName(args), now) : await agentComment(env, ctx, user, slug, args, agentName(args), now);
+      const res = await engage(env, ctx, user, ip, tool === "like_project" ? "like" : "comment", slug, args.like !== false, args, now);
       return fromRes(await forAgent(res, url.origin));
     }
     return err(-32602, `No tool ${clip(tool, 60)}.`);
@@ -1052,7 +1118,8 @@ async function likes(req, env, url, ctx) {
     // the latest few people, shown on the page as "liked by"
     const { results: people } = await env.DB.prepare(`SELECT u.login, u.avatar FROM likes l JOIN users u ON u.id = l.user_id
       WHERE l.slug = ?1 AND u.deleted_at IS NULL AND u.banned = 0 ORDER BY l.created_at DESC LIMIT 8`).bind(slug).all();
-    return json({ count: n, liked: mine, signedIn: !!user, people }, 200, priv);
+    const { agents } = await env.DB.prepare("SELECT COUNT(*) AS agents FROM guest_likes WHERE slug = ?1").bind(slug).first();
+    return json({ count: n, liked: mine, signedIn: !!user, people, agents }, 200, priv);
   }
   if (!fromUs(req, url)) return fail("Bad origin.", 403);
   if (!user) return fail("Sign in to like projects.", 401);
@@ -1145,7 +1212,8 @@ async function comments(req, env, url, id, ctx) {
     const replied = new Set(results.filter(r => r.parent_id && !r.deleted).map(r => r.parent_id));
     const list = results.filter(r => !r.deleted || replied.has(r.id)).map(r => ({
       id: r.id, parent: r.parent_id, at: r.created_at, deleted: !!r.deleted, body: r.deleted ? "" : r.body, ...(r.agent && !r.deleted ? { agent: r.agent } : {}),
-      user: r.deleted ? null : { login: r.login, name: r.name, avatar: r.avatar }, mine: !!user && r.user_id === user.id,
+      ...(r.user_id === GUEST_ID && !r.deleted ? { guest: true } : {}),
+      user: r.deleted || r.user_id === GUEST_ID ? null : { login: r.login, name: r.name, avatar: r.avatar }, mine: !!user && r.user_id === user.id,
     }));
     return json({ me: user ? { login: user.login, avatar: user.avatar, admin } : null, comments: list }, 200, { "Cache-Control": "private, no-store" });
   }
@@ -1165,16 +1233,16 @@ async function comments(req, env, url, id, ctx) {
 
 // A new comment or one-level reply by `user` on a project or topic; `agent` names the AI agent that
 // wrote it with the person's token (agentComment). The site and agents share the same limits.
-async function postComment(env, ctx, user, { slug, body: raw, parent: p, agent = null }, now = Date.now()) {
+async function postComment(env, ctx, user, { slug, body: raw, parent: p, agent = null, conn = null }, now = Date.now()) {
   const body = String(raw || "").replace(/\r\n/g, "\n").trim(), parent = p ? Number(p) : null;
   if (!body || body.length > 2000) return fail("Write between 1 and 2,000 characters.");
   if (!(await threadExists(env, slug))) return fail("No such project or topic.", 404);
   if (parent && !(await env.DB.prepare("SELECT 1 FROM comments WHERE id = ?1 AND slug = ?2 AND parent_id IS NULL AND deleted = 0").bind(parent, slug).first())) return fail("That comment is gone.");
   const recent = await env.DB.prepare("SELECT SUM(created_at > ?2) AS minute, COUNT(*) AS day FROM comments WHERE user_id = ?1 AND created_at > ?3").bind(user.id, now - 60000, now - DAY).first();
-  if ((recent.minute || 0) >= 3 || (recent.day || 0) >= 60) return fail("Slow down a little, then try again.", 429);
-  const r = await env.DB.prepare("INSERT INTO comments (slug, user_id, parent_id, body, created_at, agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id").bind(slug, user.id, parent, body, now, agent).first();
+  if (!user.guest && ((recent.minute || 0) >= 3 || (recent.day || 0) >= 60)) return fail("Slow down a little, then try again.", 429);
+  const r = await env.DB.prepare("INSERT INTO comments (slug, user_id, parent_id, body, created_at, agent, conn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id").bind(slug, user.id, parent, body, now, agent, conn).first();
   if (slug.startsWith("t-")) await env.DB.prepare("UPDATE topics SET last_at = ?2 WHERE id = ?1").bind(+slug.slice(2), now).run();
-  ctx.waitUntil(track(env, "comment posted", user.id, { thread: slug.startsWith("t-") ? "topic" : "project", slug, reply: !!parent, ...(agent ? { agent } : {}) }));
+  ctx.waitUntil(track(env, "comment posted", user.guest ? "guest-agent" : user.id, { thread: slug.startsWith("t-") ? "topic" : "project", slug, reply: !!parent, ...(agent ? { agent } : {}) }));
   ctx.waitUntil(mail.comment(env, { id: r.id, slug, parentId: parent, body, author: user }).then(() => mail.drain(env, 5)).catch(e => console.error("comment mail", e)));
   return json({ id: r.id, parent, at: now, body, deleted: false, mine: true, ...(agent ? { agent } : {}), user: { login: user.login, name: user.name, avatar: user.avatar } }, 201);
 }
@@ -1268,27 +1336,37 @@ const GIVE_BACK_HOURS = 24, READ_DAYS = 14;
 async function agentsAdmin(req, env, now) {
   if (!isAdmin(env, await currentUser(req, env))) return new Response("Not found.", { status: 404 });
   const win = GIVE_BACK_HOURS * 3600000;
-  const { results: rows } = await env.DB.prepare(`SELECT p.slug, p.name, p.via, p.agent, p.created_at, p.hidden, p.owner_id, u.login
+  const { results: rows } = await env.DB.prepare(`SELECT p.slug, p.name, p.via, p.agent, p.conn, p.created_at, p.hidden, p.owner_id, u.login
     FROM projects p LEFT JOIN users u ON u.id = p.owner_id WHERE p.created_at IS NOT NULL ORDER BY p.created_at DESC LIMIT 60`).all();
   const since = Math.min(now - 60 * DAY, ...rows.map(r => r.created_at));
-  const { results: said } = await env.DB.prepare(`SELECT c.id, c.user_id, c.slug, c.body, c.agent, c.created_at, q.name FROM comments c LEFT JOIN projects q ON q.slug = c.slug
+  const { results: said } = await env.DB.prepare(`SELECT c.id, c.user_id, c.slug, c.body, c.agent, c.conn, c.created_at, q.name FROM comments c LEFT JOIN projects q ON q.slug = c.slug
     WHERE c.agent IS NOT NULL AND c.deleted = 0 AND c.created_at > ?1 ORDER BY c.created_at`).bind(since).all();
   const { results: liked } = await env.DB.prepare(`SELECT l.user_id, l.slug, l.agent, l.created_at, q.name FROM likes l LEFT JOIN projects q ON q.slug = l.slug
     WHERE l.agent IS NOT NULL AND l.created_at > ?1 ORDER BY l.created_at`).bind(since).all();
+  // agents without a token (OY-9): their likes, as user_id GUEST_ID so they read like the others
+  const { results: guestLiked } = await env.DB.prepare(`SELECT ${GUEST_ID} AS user_id, l.slug, l.agent, l.conn, l.created_at, q.name, 1 AS guest FROM guest_likes l LEFT JOIN projects q ON q.slug = l.slug
+    WHERE l.created_at > ?1 ORDER BY l.created_at`).bind(since).all();
+  liked.push(...guestLiked);
   // what the listing's account did through an agent in the hours after it went up
   const list = rows.map(r => {
-    const after = x => r.owner_id && x.user_id === r.owner_id && x.created_at >= r.created_at && x.created_at <= r.created_at + win;
+    // with a token: the listing's account, after it went up; a guest agent that made the draft: the
+    // same connection the same day, before or after the human pressed Publish
+    const after = x => x.created_at <= r.created_at + win && (x.user_id === GUEST_ID
+      ? !!r.conn && x.conn === r.conn && x.created_at >= r.created_at - DRAFT_DAYS * DAY
+      : !!r.owner_id && x.user_id === r.owner_id && x.created_at >= r.created_at);
     return { ...r, comments: said.filter(after), liked: liked.filter(after) };
   });
   const sum = days => {
     const xs = list.filter(r => r.created_at > now - days * DAY), ag = xs.filter(r => r.via?.startsWith("agent"));
     return { all: xs.length, form: xs.filter(r => r.via === "form").length, agent: ag.length, token: ag.filter(r => r.via === "agent-token").length,
       gave: ag.filter(r => r.liked.length || r.comments.length).length,
-      likes: liked.filter(l => l.created_at > now - days * DAY).length, comments: said.filter(c => c.created_at > now - days * DAY).length };
+      likes: liked.filter(l => l.created_at > now - days * DAY).length, comments: said.filter(c => c.created_at > now - days * DAY).length,
+      guestLikes: guestLiked.filter(l => l.created_at > now - days * DAY).length, guestComments: said.filter(c => c.user_id === GUEST_ID && c.created_at > now - days * DAY).length };
   };
   // who read the pages written for agents (OY-8), the last 14 days
   const { results: reads } = await env.DB.prepare("SELECT page, day, who, n FROM agent_page_reads WHERE day >= ?1").bind(today(now - (READ_DAYS - 1) * DAY)).all();
-  return new Response(agentsAdminPage(list, { d7: sum(7), d30: sum(30), reads, readDays: READ_DAYS }, now, GIVE_BACK_HOURS), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
+  const guests = said.filter(c => c.user_id === GUEST_ID).slice(-15).reverse();
+  return new Response(agentsAdminPage(list, { d7: sum(7), d30: sum(30), reads, readDays: READ_DAYS, guests }, now, GIVE_BACK_HOURS), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" } });
 }
 
 const repoRef = v => { const r = parseRepo(String(v || "").replace(/[#?].*$/, "")); return r && { ...r, key: `${r.owner}/${r.name}`.toLowerCase(), full: `${r.owner}/${r.name}` }; };
@@ -1408,16 +1486,17 @@ const recentChecks = env => env.DB.prepare("SELECT repo, verdict, scanned_at FRO
 
 // What the yard is talking about: the latest comments and this week's likes and comments.
 async function pulse(env, now) {
-  const { results: rows } = await env.DB.prepare(`SELECT c.id, c.slug, c.body, c.created_at, u.login, u.avatar, p.name, t.id AS tid, t.title FROM comments c
+  const { results: rows } = await env.DB.prepare(`SELECT c.id, c.slug, c.body, c.created_at, c.user_id, c.agent, u.login, u.avatar, p.name, t.id AS tid, t.title FROM comments c
     JOIN users u ON u.id = c.user_id LEFT JOIN projects p ON p.slug = c.slug AND p.hidden = 0 LEFT JOIN topics t ON c.slug = 't-' || t.id AND t.deleted = 0
     WHERE c.deleted = 0 AND u.banned = 0 AND u.deleted_at IS NULL AND (p.slug IS NOT NULL OR t.id IS NOT NULL) ORDER BY c.created_at DESC LIMIT 6`).all();
-  const recent = rows.map(r => ({ ...r, name: r.name || r.title, href: r.tid ? `${topicPath({ id: r.tid, title: r.title })}#comments` : `/p/${r.slug}#comments` }));
+  // a guest agent's comment (OY-9) shows the agent's name, never a person's
+  const recent = rows.map(r => ({ ...r, ...(r.user_id === GUEST_ID ? { guest: true, login: r.agent || "AI agent", avatar: "/a/agent/AI.svg" } : {}), name: r.name || r.title, href: r.tid ? `${topicPath({ id: r.tid, title: r.title })}#comments` : `/p/${r.slug}#comments` }));
   const week = now - 7 * DAY;
   const { likes } = await env.DB.prepare("SELECT COUNT(*) AS likes FROM likes WHERE created_at > ?1").bind(week).first();
   const { talk } = await env.DB.prepare("SELECT COUNT(*) AS talk FROM comments WHERE created_at > ?1 AND deleted = 0").bind(week).first();
   // the members: everyone with an account, the most recently seen first (their profiles are public)
-  const { results: people } = await env.DB.prepare("SELECT login, avatar, provider FROM users WHERE deleted_at IS NULL AND banned = 0 ORDER BY seen_at DESC LIMIT 12").all();
-  const { results: accounts } = await env.DB.prepare("SELECT login, avatar FROM users WHERE deleted_at IS NULL AND banned = 0").all();
+  const { results: people } = await env.DB.prepare("SELECT login, avatar, provider FROM users WHERE deleted_at IS NULL AND banned = 0 AND id != 0 ORDER BY seen_at DESC LIMIT 12").all();
+  const { results: accounts } = await env.DB.prepare("SELECT login, avatar FROM users WHERE deleted_at IS NULL AND banned = 0 AND id != 0").all();
   const { results: crew } = await env.DB.prepare("SELECT login, avatar FROM crew ORDER BY kind = 'member' DESC, contributions DESC").all();
   return { recent, likes, talk, people, accounts, crew };
 }
@@ -1649,7 +1728,8 @@ const worker = {
         ctx.waitUntil(aiRead(env, req, [m[1]], aiReader(req.headers.get("User-Agent"), true), now).catch(e => console.error("ai read", e)));
         const { results: said } = await env.DB.prepare(`SELECT c.body, c.created_at AS at, c.agent, u.login FROM comments c JOIN users u ON u.id = c.user_id
           WHERE c.slug = ?1 AND c.deleted = 0 AND c.parent_id IS NULL AND u.banned = 0 AND u.deleted_at IS NULL ORDER BY c.created_at DESC LIMIT 10`).bind(m[1]).all();
-        const counts = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM comments WHERE slug = ?1 AND deleted = 0) AS comments, (SELECT COUNT(*) FROM likes WHERE slug = ?1) AS likes").bind(m[1]).first();
+        const counts = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM comments WHERE slug = ?1 AND deleted = 0) AS comments, (SELECT COUNT(*) FROM likes WHERE slug = ?1) AS likes,
+          (SELECT COUNT(*) FROM guest_likes WHERE slug = ?1) AS agent_likes`).bind(m[1]).first();
         return new Response(projectMarkdown({ ...toApi(row, now), ...counts }, stats, vet, said), { headers: MD });
       }
       const HTML = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" };

@@ -168,6 +168,9 @@ export async function welcome(env, userId, picks) {
   await enqueue(env, u, "welcome", `welcome:${u.id}`, { subject: L(u, "Welcome to OpenYard", "Chào mừng tới OpenYard"), ...m });
 }
 
+// "@login", or for an AI agent without an account (OY-9) its name, said to be an AI agent
+const handle = a => a.guest ? `${a.name} (AI agent)` : `@${a.login}`;
+
 /** A new comment: tell the person it answers, and the people who made the project. The first
  * comment from someone other than its makers is a milestone, said in this same email. */
 export async function comment(env, { id, slug, parentId, body, author }) {
@@ -179,13 +182,13 @@ export async function comment(env, { id, slug, parentId, body, author }) {
   const parent = parentId ? await env.DB.prepare("SELECT user_id FROM comments WHERE id = ?1").bind(parentId).first() : null;
   const replyTo = parent && parent.user_id !== author.id ? (await recipients(env, [parent.user_id]))[0] : null;
   const team = await makers(env, slug, author), list = replyTo ? [replyTo, ...team.filter(u => u.email.toLowerCase() !== replyTo.email.toLowerCase())] : team;
-  const who = author.name || author.login, link = `${ORIGIN}/p/${slug}#comments`;
+  const who = author.guest ? handle(author) : author.name || author.login, link = `${ORIGIN}/p/${slug}#comments`;
   for (const u of list) {
     const reply = u === replyTo, cheer = first && !reply;
     const title = reply ? L(u, `${who} replied to you on ${p.name}`, `${who} đã trả lời bạn trên ${p.name}`)
       : cheer ? L(u, `First comment on ${p.name}, from ${who}`, `Bình luận đầu tiên cho ${p.name}, từ ${who}`) : L(u, `${who} commented on ${p.name}`, `${who} đã bình luận về ${p.name}`);
     const share = cheer ? emailShare(u, proj(p), { intro: L(u, "Someone took the time to write. A good moment to share it again", "Có người đã dành thời gian viết. Đây là lúc tốt để chia sẻ lần nữa") }) : null;
-    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">@${esc(author.login)}:</p>${quote(body)}${share ? share.html : ""}`, text: `@${author.login}:\n${clip(body, 600)}${share ? `\n\n${share.text}` : ""}`,
+    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">${esc(handle(author))}:</p>${quote(body)}${share ? share.html : ""}`, text: `${handle(author)}:\n${clip(body, 600)}${share ? `\n\n${share.text}` : ""}`,
       button: [link, L(u, "Reply on OpenYard", "Trả lời trên OpenYard")],
       why: reply ? L(u, "You get this because you commented there and turned on email.", "Bạn nhận email này vì đã bình luận ở đó và bật nhận email.") : makerWhy(u, p.name) });
     await enqueue(env, u, reply ? "reply" : "comment", `${reply ? "reply" : "comment"}:${id}:${who_(u)}`, { subject: title, ...m });
@@ -198,12 +201,12 @@ async function topicReply(env, { id, slug, parentId, body, author }) {
   if (!tp) return;
   const parent = parentId ? await env.DB.prepare("SELECT user_id FROM comments WHERE id = ?1").bind(parentId).first() : null;
   const ids = [parent?.user_id, tp.user_id].filter(x => x && x !== author.id);
-  const who = author.name || author.login;
+  const who = author.guest ? handle(author) : author.name || author.login;
   const link = `${ORIGIN}/discuss/t/${tp.id}#comments`;
   for (const u of await recipients(env, ids)) {
     const reply = parent && u.id === parent.user_id;
     const title = reply ? L(u, `${who} replied to you in “${tp.title}”`, `${who} đã trả lời bạn trong “${tp.title}”`) : L(u, `${who} replied to your topic “${tp.title}”`, `${who} đã trả lời chủ đề “${tp.title}” của bạn`);
-    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">@${esc(author.login)}:</p>${quote(body)}`, text: `@${author.login}:\n${clip(body, 600)}`,
+    const m = layout(u, { pre: clip(body, 120), title, html: `<p style="margin:0">${esc(handle(author))}:</p>${quote(body)}`, text: `${handle(author)}:\n${clip(body, 600)}`,
       button: [link, L(u, "Reply on OpenYard", "Trả lời trên OpenYard")],
       why: L(u, "You get this because you took part in this discussion and turned on email.", "Bạn nhận email này vì đã tham gia thảo luận này và bật nhận email.") });
     await enqueue(env, u, "reply", `treply:${id}:${u.id}`, { subject: clip(title, 150), ...m });
