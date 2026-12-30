@@ -270,7 +270,11 @@ test("the share kit shows on the project page only for its owner or a listed Git
   const k = await get("/api/kit/alpha", ana);
   assert.equal(k.status, 200);
   assert.equal(k.headers.get("Cache-Control"), "private, no-store");
-  assert.match((await k.json()).html, /Share kit.*Tell people it/s);
+  const kit = (await k.json()).html;
+  assert.match(kit, /Share kit.*Tell people it/s);
+  // the maker's ask for their AI (OY-13) is in the kit, in both languages, and replaces the visitors' one
+  assert.match(kit, /data-copy-vi="Tôi có dự án https:\/\/openyard\.cloud\/p\/alpha [^"]*related\?slug=alpha&amp;ask=maker[^"]*" data-copy="I listed https:\/\/openyard\.cloud\/p\/alpha /);
+  assert.doesNotMatch(await (await get("/p/alpha", ana)).text(), /class="box askai/);
   const js = await get("/kit.js");
   assert.match(js.headers.get("Content-Type"), /javascript/);
 });

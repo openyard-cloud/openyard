@@ -102,7 +102,7 @@ test("/admin/agents shows the last 14 days of reads, per reader and page and per
   const boss = await signIn(9, "boss");
   const d = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
   const add = env.DB.sqlite.prepare("INSERT INTO agent_page_reads (page, day, who, n) VALUES (?, ?, ?, ?)");
-  add.run("/agents.md", d(0), "claude", 2); add.run("/agents.md", d(3), "claude", 1); add.run("/agents.md", d(0), "other", 4);
+  add.run("ask-visit", d(0), "claude", 6); add.run("/agents.md", d(0), "claude", 2); add.run("/agents.md", d(3), "claude", 1); add.run("/agents.md", d(0), "other", 4);
   add.run("/agents", d(1), "person", 5); add.run("/mcp", d(13), "chatgpt", 1);
   add.run("/llms.txt", d(20), "claude", 4242); // older than 14 days: left out
   assert.equal((await call(new Request(`${ORIGIN}/admin/agents`))).status, 404);
@@ -118,6 +118,8 @@ test("/admin/agents shows the last 14 days of reads, per reader and page and per
   // per day, newest first, with who read it on hover
   assert.ok(html.includes(`<td title="Không xưng tên (curl, script, agent lập trình): 4, Claude: 2">6</td>`), "today on hover");
   assert.equal((html.match(/<tr><th>\d\d\/\d\d<\/th>/g) || []).length, 14);
+  // copied asks (OY-13) have their own line and stay out of the totals
+  assert.match(html, /xem giúp một dự án <b>6<\/b>, xem dự án gần giống sau khi đăng <b>0<\/b>/);
   assert.doesNotMatch(html, /4242/);
 });
 

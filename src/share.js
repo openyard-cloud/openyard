@@ -5,7 +5,7 @@
 // on the project page for the people who can edit it, and in the live and milestone emails. Every
 // link it hands out carries ?ref=<where> (REFS), which the project page counts per day (the refs
 // table) for the maker to see. It is never part of Trending, and nothing personal goes in a ref.
-import { ORIGIN, esc, en, vi, t, ic, I, ARROW, initials, logoClass } from "./pages.js";
+import { ORIGIN, esc, en, vi, t, ic, I, ARROW, initials, logoClass, askMaker, ASK_LABEL, ASK_SEE } from "./pages.js";
 import { AI_NAME } from "./ai.js";
 
 // ---------- links ----------
@@ -111,6 +111,8 @@ const KIT_CSS = `.kit{position:relative;padding:22px;border-radius:22px;border:1
 .k-net:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--nc) 60%,var(--line2));box-shadow:0 12px 26px -16px var(--nc)}
 .k-net i{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--nc);color:#fff;font:700 13px Inter,system-ui,sans-serif;font-style:normal;flex:none}
 .k-tip{margin:8px 0 0;font-size:12.5px;color:var(--muted)}
+.k-ask{margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:14px}.k-ask b{display:flex;gap:8px;align-items:center;font-size:15px;font-weight:600}.k-ask b svg{width:18px;height:18px;flex:none}.k-ask .k-tip{margin:4px 0 12px}
+.k-ask summary{cursor:pointer;margin-top:10px;font-size:12.5px;color:var(--muted)}.k-ask details p{margin:8px 0 0;padding:10px 12px;border-radius:10px;background:var(--bg2);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
 .k-more{margin-top:16px;border-top:1px solid var(--line);padding-top:6px}
 .k-more summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;padding:10px 0;font-weight:600;font-size:15px}.k-more summary::-webkit-details-marker{display:none}
 .k-more summary::after{content:"+";margin-left:auto;color:var(--muted);font-weight:400;font-size:18px}.k-more[open] summary::after{content:"–"}
@@ -127,6 +129,7 @@ const copyBtn = (text, label = ["Copy", "Chép"], cls = "") => `<button class="k
  * `top` best frozen top-3 rank, `live` this week's live rank (or null), `refs` [{ ref, n }] and `ai` [{ who, n }]
  * (AI reads, src/ai.js) of the last 30 days. */
 export function kitHtml(p, { top = null, live = null, refs = [], ai = [], lang = "en", where = "page" } = {}) {
+  const ask = askMaker(p.slug), askBtn = copyBtn(ask[0], ASK_LABEL).replace(" data-copy=", ` data-copy-vi="${esc(ask[1])}" data-copy=`);
   const aiTotal = ai.reduce((a, r) => a + +r.n, 0);
   const sn = snippets(p, top), nets = l => shareLinks(p, l).map(n => `<a class="k-net" style="--nc:${n.color}" href="${esc(n.href)}" target="_blank" rel="noopener"${n.linkOnly ? " data-copyfirst" : ""}><i aria-hidden="true">${esc(n.mark)}</i>${esc(n.label)}</a>`).join("");
   const text = l => `<p class="k-text" data-for="${l}">${esc(post(p, l))}\n<span>${esc(pageUrl(p.slug, "post"))}</span></p>`;
@@ -144,6 +147,10 @@ export function kitHtml(p, { top = null, live = null, refs = [], ai = [], lang =
     ${text("en")}${text("vi")}</div>
   <div class="k-nets" data-for="en">${nets("en")}</div><div class="k-nets" data-for="vi">${nets("vi")}</div>
   <p class="k-tip">${t("Facebook and LinkedIn only take the link: the post is copied for you, so paste it there.", "Facebook và LinkedIn chỉ nhận link: bài viết được chép sẵn, bạn chỉ cần dán vào.")}</p>
+  <div class="k-ask"><b>${ic(I.robot)}${t("Let your AI meet the neighbors", "Để AI của bạn ghé thăm hàng xóm")}</b>
+    <p class="k-tip">${t("Paste this into your AI. It reads projects like yours, and with your OK likes the ones you would use and leaves a suggestion.", "Dán vào AI của bạn. AI sẽ đọc những dự án gần giống, rồi khi bạn đồng ý thì thích dự án bạn sẽ dùng và để lại góp ý.")}</p>
+    ${askBtn}
+    <details><summary>${t(...ASK_SEE)}</summary><p>${t(...ask)}</p></details></div>
   <details class="k-more"><summary>${ic(I.shield)}${t("Badge and embed for your README or site", "Huy hiệu và thẻ nhúng cho README hay trang web")}</summary>
     ${sn.top ? snip(["Your weekly award", "Giải thưởng tuần của bạn"], sn.top) : ""}${snip(["Listed on OpenYard: shows your likes, or your rank while you are in this week's top 10", "Có mặt trên OpenYard: hiện số lượt thích, hoặc thứ hạng khi đang ở top 10 tuần"], sn.listed)}
     <div class="k-snip"><div>${t("A small card for your website. It runs no script on your page.", "Một thẻ nhỏ cho trang web của bạn. Không chạy script nào trên trang của bạn.")}</div>
@@ -176,7 +183,7 @@ export const KIT_JS = `(() => {
     const seg = e.target.closest(".k-seg button");
     if (seg) { k.dataset.post = seg.dataset.post; k.dataset.picked = 1; k.querySelectorAll(".k-seg button").forEach(b => b.setAttribute("aria-pressed", b === seg)); return; }
     const b = e.target.closest("[data-copy]");
-    if (b) { if (await copy(b.dataset.copy)) said(b, "Copied", "Đã chép"); return; }
+    if (b) { if (await copy(lang() === "vi" && b.dataset.copyVi || b.dataset.copy)) said(b, "Copied", "Đã chép"); return; }
     const net = e.target.closest("[data-copyfirst]");
     if (net) { const c = k.querySelector('.k-bar [data-for="' + k.dataset.post + '"] [data-copy]'); if (c && await copy(c.dataset.copy)) said(c, "Copied, paste it", "Đã chép, dán vào nhé"); }
   });

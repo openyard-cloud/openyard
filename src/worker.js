@@ -1608,18 +1608,18 @@ const worker = {
         return githubLookup(req, env, ctx, url, ref);
       }
       if (path === "/api/submit" && req.method === "POST") return submit(req, env, ctx);
+      // the pages written for agents: who reads them (OY-8), never in the way of the answer
+      const pageSeen = page => ctx.waitUntil(pageRead(env, req, page, now).catch(e => console.error("page read", e)));
       // AI agents (/agents.md)
       if (path === "/api/agent/projects" && req.method === "POST") return agentProjects(req, env, ctx, url);
       let am = /^\/api\/agent\/projects\/([a-z0-9-]+)$/.exec(path);
       if (am && req.method === "PUT") return agentUpdate(req, env, ctx, url, am[1]);
-      if (path === "/api/agent/related" && req.method === "GET") return agentRelated(req, env, url);
+      if (path === "/api/agent/related" && req.method === "GET") { if (url.searchParams.get("ask") === "maker") pageSeen("ask-maker"); return agentRelated(req, env, url); }
       if ((am = /^\/api\/agent\/projects\/([a-z0-9-]+)\/(like|comments)$/.exec(path)) && (req.method === "POST" || (req.method === "DELETE" && am[2] === "like"))) return agentEngage(req, env, ctx, url, am[1], am[2] === "like" ? "like" : "comment");
       if ((am = /^\/api\/drafts\/([^/]+)\/(publish|discard)$/.exec(path)) && req.method === "POST") return DRAFT_RE.test(am[1]) ? draftAction(req, env, ctx, url, am[1], am[2]) : fail(DRAFT_GONE, 410);
       if (path === "/api/tokens" && req.method === "POST") return apiTokens(req, env, url);
       if ((am = /^\/api\/tokens\/(\d+)$/.exec(path)) && req.method === "DELETE") return apiTokens(req, env, url, +am[1]);
       if ((am = /^\/claim\/(d_[^/]+)$/.exec(path)) && (req.method === "GET" || req.method === "HEAD")) return claimDraft(req, env, am[1], now);
-      // the pages written for agents: who reads them (OY-8), never in the way of the answer
-      const pageSeen = page => ctx.waitUntil(pageRead(env, req, page, now).catch(e => console.error("page read", e)));
       if (path === "/agents.md" && req.method === "GET") pageSeen("/agents.md");
       if (path === "/mcp" && req.method === "POST") pageSeen("/mcp");
       if (path === "/agents.md") return new Response(agentsMd(url.origin), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "public, max-age=600" } });
@@ -1763,6 +1763,7 @@ const worker = {
         if (!row) { const to = await movedTo(env, m[1]); return to ? Response.redirect(`${url.origin}/p/${to}.md`, 301) : new Response("No such project.\n", { status: 404, headers: MD }); }
         const stats = await env.DB.prepare("SELECT stars FROM stats WHERE slug = ?1").bind(m[1]).first();
         const vet = await env.DB.prepare("SELECT * FROM vets WHERE slug = ?1").bind(m[1]).first();
+        if (url.searchParams.get("ask") === "visit" && req.method === "GET") pageSeen("ask-visit"); // an ask someone copied for their AI (OY-13)
         ctx.waitUntil(aiRead(env, req, [m[1]], aiReader(req.headers.get("User-Agent"), true), now).catch(e => console.error("ai read", e)));
         const { results: said } = await env.DB.prepare(`SELECT c.body, c.created_at AS at, c.agent, u.login FROM comments c JOIN users u ON u.id = c.user_id
           WHERE c.slug = ?1 AND c.deleted = 0 AND c.parent_id IS NULL AND ((u.banned = 0 AND u.deleted_at IS NULL) OR u.id = 0) ORDER BY c.created_at DESC LIMIT 10`).bind(m[1]).all();
