@@ -63,7 +63,7 @@ export function summarize(report, ignored = []) {
 
 async function headCommit(owner, name) {
   const r = await fetch(`https://api.github.com/repos/${owner}/${name}/commits/HEAD`, { headers: { Accept: "application/vnd.github+json", ...gh } });
-  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`GitHub ${r.status}`), { status: r.status });
   return (await r.json()).sha;
 }
 
@@ -117,7 +117,7 @@ async function readRepo(owner, name, sha) {
 const post = (url, body) => fetch(`${SITE}${url}`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 // Listed projects: read again when the commit changed, or once a week.
-async function projects() {
+export async function projects() {
   const q = await fetch(`${SITE}/api/vet/queue`, { headers: auth });
   if (!q.ok) throw new Error(`queue ${q.status}: ${await q.text()}`);
   const now = Date.now();
@@ -128,7 +128,14 @@ async function projects() {
     const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(p.repo || "");
     if (!m) continue;
     try {
-      const sha = await headCommit(m[1], m[2]);
+      let sha;
+      try { sha = await headCommit(m[1], m[2]); } catch (e) {
+        // Deleted, renamed or made private by its maker: nothing here to repair, so it is a warning
+        // on the run and not a failed run, which would hide the failures that need someone.
+        if (e.status !== 404) throw e;
+        console.log(`::warning::${p.slug}: ${p.repo} is gone or private, skipped`);
+        continue;
+      }
       if (!ONLY && sha === p.commit && now - (p.scanned_at || 0) < WEEK) continue;
       runs++;
       const summary = await readRepo(m[1], m[2], sha);

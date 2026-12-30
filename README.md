@@ -45,7 +45,7 @@ The checks run in [`.github/workflows/vet.yml`](.github/workflows/vet.yml) with 
 
 ## Share it, get ranked, show it off
 
-After publishing, and on the project page for the people who can edit it, makers get a **share kit**: a short ready post in English and Vietnamese, one-click buttons for X, Facebook, LinkedIn, Reddit, Hacker News, Threads and Bluesky, and badge and embed snippets. Links from it carry `?ref=<network>`, counted per day for the maker's own stats (never for Trending).
+After publishing, and on the project page for the people who can edit it, makers get a **share kit**: a short ready post in English and Vietnamese, one-click buttons for X, Facebook, LinkedIn, Reddit, Hacker News, Threads and Bluesky, and badge and embed snippets. Links from it carry `?ref=<network>`, counted per day for the maker's own stats (never for Trending). The kit also has an ask to copy for the maker's own AI, to look at the projects next to theirs, and visitors get one on every project page (`askVisit` and `askMaker` in `src/pages.js`): links only, never words a maker wrote. `/admin/agents` counts how often an ask was used.
 
 - `/badge/listed/<slug>.svg` shows a project's likes, or its rank while it is in this week's top 10.
 - `/top/<year>-W<week>` is the weekly top 10 (ISO weeks, UTC), ranked by the week's own activity with Trending's weights. The cron freezes each finished week, so its ranks never change; a week's top 3 get `/badge/top/<slug>.svg` (a project without one gets a grey badge with a 404).
