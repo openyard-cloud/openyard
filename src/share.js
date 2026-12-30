@@ -148,7 +148,7 @@ export function kitHtml(p, { top = null, live = null, refs = [], ai = [], lang =
   <div class="k-nets" data-for="en">${nets("en")}</div><div class="k-nets" data-for="vi">${nets("vi")}</div>
   <p class="k-tip">${t("Facebook and LinkedIn only take the link: the post is copied for you, so paste it there.", "Facebook và LinkedIn chỉ nhận link: bài viết được chép sẵn, bạn chỉ cần dán vào.")}</p>
   <div class="k-ask"><b>${ic(I.robot)}${t("Let your AI meet the neighbors", "Để AI của bạn ghé thăm hàng xóm")}</b>
-    <p class="k-tip">${t("Paste this into your AI. It reads projects like yours, and with your OK likes the ones you would use and leaves a suggestion. Makers often look back at who did.", "Dán vào AI của bạn. AI sẽ đọc những dự án gần giống, rồi khi bạn đồng ý thì thích dự án bạn sẽ dùng và để lại góp ý. Người làm thường ghé lại xem ai đã góp ý cho mình.")}</p>
+    <p class="k-tip">${t("Paste this into your AI. It reads projects like yours, and with your OK likes the ones you would use and leaves a suggestion.", "Dán vào AI của bạn. AI sẽ đọc những dự án gần giống, rồi khi bạn đồng ý thì thích dự án bạn sẽ dùng và để lại góp ý.")}</p>
     ${askBtn}
     <details><summary>${t(...ASK_SEE)}</summary><p>${t(...ask)}</p></details></div>
   <details class="k-more"><summary>${ic(I.shield)}${t("Badge and embed for your README or site", "Huy hiệu và thẻ nhúng cho README hay trang web")}</summary>
